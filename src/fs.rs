@@ -5,7 +5,11 @@ use std::fs::{self, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+#[cfg(target_os = "windows")]
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(target_os = "windows")]
+use std::time::Instant;
 use std::time::SystemTime;
 #[cfg(target_os = "macos")]
 use std::time::{Duration, UNIX_EPOCH};
@@ -588,6 +592,14 @@ pub fn load_directory(path: &Path, sort: SortSpec) -> Result<DirectorySnapshot, 
 }
 
 fn load_directory_entries(path: &Path) -> Result<(Vec<FileEntry>, usize), String> {
+    #[cfg(target_os = "windows")]
+    if let Some(result) = load_network_directory_entries(path) {
+        return result;
+    }
+    load_directory_entries_direct(path)
+}
+
+fn load_directory_entries_direct(path: &Path) -> Result<(Vec<FileEntry>, usize), String> {
     #[cfg(target_os = "macos")]
     {
         // The bulk attribute API is an optimization, not a capability boundary. Some
@@ -597,6 +609,133 @@ fn load_directory_entries(path: &Path) -> Result<(Vec<FileEntry>, usize), String
         }
     }
     load_directory_portable(path)
+}
+
+#[cfg(target_os = "windows")]
+enum NetworkListEvent {
+    Listing(Result<(Vec<FileEntry>, usize), String>),
+    Reach(crate::network::Reach),
+}
+
+/// Opens SMB shares and network folders without letting an offline server stall the listing for
+/// the default SMB timeout. The actual listing and the TCP reachability probe race: a completed
+/// listing always wins, a negative probe gets a short grace period, and a server that still lists
+/// is remembered as misjudged so later attempts skip the probe.
+#[cfg(target_os = "windows")]
+fn load_network_directory_entries(path: &Path) -> Option<Result<(Vec<FileEntry>, usize), String>> {
+    let unc = crate::network::resolve_unc(path)?;
+    let server = crate::network::server_of(&unc)?;
+
+    if let Some(reconnected) = crate::network::reconnect_if_needed(path)
+        && let Err(error) = reconnected
+    {
+        let (message, _) = crate::network::describe_io_error(&error, true);
+        return Some(Err(message));
+    }
+
+    if crate::network::share_server(path).is_some() {
+        let server_for_load = server.clone();
+        return Some(load_network_with_probe(&server, move || {
+            crate::network::list_shares(&server_for_load)
+                .map(|shares| (crate::network::share_entries(&server_for_load, &shares), 0))
+                .map_err(|error| crate::network::describe_io_error(&error, true).0)
+        }));
+    }
+
+    let path_for_load = path.to_path_buf();
+    Some(load_network_with_probe(&server, move || {
+        load_directory_entries_direct(&path_for_load)
+    }))
+}
+
+#[cfg(target_os = "windows")]
+fn load_network_with_probe<F>(server: &str, load: F) -> Result<(Vec<FileEntry>, usize), String>
+where
+    F: FnOnce() -> Result<(Vec<FileEntry>, usize), String> + Send + 'static,
+{
+    if !crate::network::probe_trusted(server) {
+        return load();
+    }
+
+    let (tx, rx) = mpsc::channel::<NetworkListEvent>();
+    let probe_down = Arc::new(AtomicBool::new(false));
+    let server = server.to_string();
+
+    let list_tx = tx.clone();
+    let list_server = server.clone();
+    let list_down = Arc::clone(&probe_down);
+    if std::thread::Builder::new()
+        .name("kite-network-listing".into())
+        .spawn(move || {
+            let result = load();
+            if result.is_ok() && list_down.load(AtomicOrdering::Acquire) {
+                crate::network::probe_misjudged(&list_server);
+            }
+            let _ = list_tx.send(NetworkListEvent::Listing(result));
+        })
+        .is_err()
+    {
+        return Err("无法启动网络目录读取线程。".to_string());
+    }
+
+    let probe_tx = tx.clone();
+    let probe_server = server.clone();
+    let probe_down_writer = Arc::clone(&probe_down);
+    if std::thread::Builder::new()
+        .name("kite-network-probe".into())
+        .spawn(move || {
+            let reach = crate::network::probe_server(&probe_server);
+            if reach == crate::network::Reach::Down {
+                probe_down_writer.store(true, AtomicOrdering::Release);
+            }
+            let _ = probe_tx.send(NetworkListEvent::Reach(reach));
+        })
+        .is_err()
+    {
+        // The listing thread still completes and sends its result.
+    }
+    drop(tx);
+
+    let mut probe_deadline: Option<Instant> = None;
+    loop {
+        let event = if let Some(deadline) = probe_deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(remaining) {
+                Ok(event) => event,
+                Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {
+                    break;
+                }
+            }
+        } else {
+            match rx.recv() {
+                Ok(event) => event,
+                Err(_) => return Err("网络目录读取意外中断。".to_string()),
+            }
+        };
+
+        match event {
+            NetworkListEvent::Listing(result) => {
+                if result.is_ok() && probe_down.load(AtomicOrdering::Acquire) {
+                    crate::network::probe_misjudged(&server);
+                }
+                return result;
+            }
+            NetworkListEvent::Reach(crate::network::Reach::Down)
+                if crate::network::probe_trusted(&server) =>
+            {
+                probe_deadline = Some(Instant::now() + crate::network::PROBE_GRACE);
+            }
+            NetworkListEvent::Reach(_) => {}
+        }
+    }
+
+    Err(
+        crate::network::describe_reach(crate::network::Reach::Down, &server)
+            .unwrap_or_else(|| format!("无法连接到网络服务器“{server}”。")),
+    )
 }
 
 fn load_directory_portable(path: &Path) -> Result<(Vec<FileEntry>, usize), String> {

@@ -40,6 +40,7 @@ pub mod mindmap_import;
 pub mod mindmap_ui_model;
 pub mod mindmap_ui_perf;
 pub mod name_index;
+pub mod network;
 pub mod perf_trace;
 pub mod platform;
 pub mod plugins;

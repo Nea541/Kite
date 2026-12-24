@@ -57,6 +57,48 @@ pub struct PortableDevice {
     pub shell_path: String,
 }
 
+/// A stable, URL-safe identity for a portable device. It uses the user-visible name as a
+/// readable slug plus a short hash of the PnP/shell identity, so twin phones stay distinct.
+pub fn portable_device_id(device: &PortableDevice) -> String {
+    portable_device_key(&device.name, &device.shell_path)
+}
+
+/// Builds the stable identity used by portable-device Core API responses.
+pub fn portable_device_key(name: &str, pnp_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut slug = String::new();
+    for character in name.chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    let hash = Sha256::digest(pnp_id.to_ascii_lowercase().as_bytes());
+    let tail = hash[..3]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    if slug.is_empty() {
+        format!("device-{tail}")
+    } else {
+        format!("{slug}-{tail}")
+    }
+}
+
+/// Whether a WPD PnP instance is a real portable device rather than a mass-storage drive already
+/// shown as a drive letter. Windows exposes USB sticks and card readers through WPD's bus
+/// enumerator (`SWD#WPDBUSENUM...`); phones and cameras come from the USB stack.
+pub fn is_portable_device_instance_id(instance_id: &str) -> bool {
+    let id = instance_id
+        .trim()
+        .trim_start_matches(['\\', '?'])
+        .to_ascii_lowercase();
+    !id.starts_with("swd#wpdbusenum")
+}
+
 struct CacheEntry {
     snapshot: Arc<DeviceSnapshot>,
     identity: platform::DeviceIdentity,
@@ -191,7 +233,10 @@ fn device_cache() -> &'static DeviceCache {
 
 #[cfg(target_os = "windows")]
 mod platform {
-    use super::{DeviceCache, DeviceSnapshot, PortableDevice, StorageVolume, VolumeKind};
+    use super::{
+        DeviceCache, DeviceSnapshot, PortableDevice, StorageVolume, VolumeKind,
+        is_portable_device_instance_id,
+    };
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::path::{Path, PathBuf};
@@ -322,8 +367,7 @@ mod platform {
     }
 
     pub fn is_network_path(path: &Path) -> bool {
-        let path_text = path.as_os_str().to_string_lossy();
-        if path_text.starts_with(r"\\") || path_text.starts_with("//") {
+        if crate::network::is_unc_path(path) {
             return true;
         }
         let Some(root) = path.ancestors().last() else {
@@ -352,9 +396,46 @@ mod platform {
                 continue;
             }
 
+            if drive_type == DRIVE_REMOVABLE && !has_mounted_volume(&root_wide) {
+                continue;
+            }
+            // Network and optical drives must not be queried for media or free space during a
+            // device snapshot: an offline share can stall for tens of seconds, and an empty
+            // optical drive can prompt for media. This PC shows their stored label instead.
+            if drive_type == DRIVE_REMOTE {
+                let path = PathBuf::from(root);
+                let mapped = crate::network::mapped_drive_info(&path);
+                volumes.push(StorageVolume {
+                    path,
+                    volume_name: mapped.as_ref().and_then(|info| info.label.clone()),
+                    device_name: mapped
+                        .as_ref()
+                        .map(|info| info.unc.to_string_lossy().into_owned()),
+                    kind: VolumeKind::Network,
+                    free_bytes: None,
+                    total_bytes: None,
+                });
+                continue;
+            }
+            if drive_type == DRIVE_CDROM {
+                volumes.push(StorageVolume {
+                    path: PathBuf::from(root),
+                    volume_name: None,
+                    device_name: None,
+                    kind: VolumeKind::Optical,
+                    free_bytes: None,
+                    total_bytes: None,
+                });
+                continue;
+            }
+
             let details = storage_details(&root_wide);
             let kind = classify_volume(drive_type, details.bus_type);
-            let (free_bytes, total_bytes) = volume_space(&root_wide);
+            let (free_bytes, total_bytes) = if matches!(drive_type, DRIVE_FIXED | DRIVE_REMOVABLE) {
+                volume_space(&root_wide)
+            } else {
+                (None, None)
+            };
             let device_name = combine_device_name(details.vendor, details.product);
 
             volumes.push(StorageVolume {
@@ -379,6 +460,17 @@ mod platform {
             DRIVE_REMOTE => VolumeKind::Network,
             DRIVE_CDROM => VolumeKind::Optical,
             _ => VolumeKind::Other,
+        }
+    }
+
+    fn has_mounted_volume(root: &[u16]) -> bool {
+        let mut volume_name = [0u16; 64];
+        unsafe {
+            GetVolumeNameForVolumeMountPointW(
+                root.as_ptr(),
+                volume_name.as_mut_ptr(),
+                volume_name.len() as u32,
+            ) != 0
         }
     }
 
@@ -542,6 +634,7 @@ mod platform {
             let instance_id = device_instance_id(&info);
             if let (Some(name), Some(instance_id)) = (name, instance_id)
                 && !name.is_empty()
+                && is_portable_device_instance_id(&instance_id)
             {
                 let shell_path = portable_shell_path(&instance_id);
                 if !result
@@ -751,6 +844,7 @@ mod platform {
         let mut volumes = disks
             .list()
             .iter()
+            .filter(|disk| !disk.mount_point().starts_with("/System/Volumes/"))
             .map(|disk| {
                 let mount = disk.mount_point();
                 let file_system = disk.file_system().to_string_lossy().to_lowercase();
@@ -838,7 +932,7 @@ pub fn is_network_path(path: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{StorageVolume, VolumeKind};
+    use super::{StorageVolume, VolumeKind, is_portable_device_instance_id, portable_device_key};
     use std::path::PathBuf;
 
     fn volume(free_bytes: Option<u64>, total_bytes: Option<u64>) -> StorageVolume {
@@ -867,6 +961,29 @@ mod tests {
     fn volume_capacity_requires_free_and_total_space() {
         assert_eq!(volume(Some(300), None).capacity_label(), None);
         assert_eq!(volume(None, Some(512)).capacity_label(), None);
+    }
+
+    #[test]
+    fn portable_device_keys_are_readable_and_distinct() {
+        let first = portable_device_key("Pixel 7", r"\\?\usb#vid_18d1&pid_4ee1#ABC#{6ac27878}");
+        let second = portable_device_key("Pixel 7", r"\\?\usb#vid_18d1&pid_4ee1#XYZ#{6ac27878}");
+        assert!(first.starts_with("pixel-7-"));
+        assert_ne!(first, second);
+        assert_eq!(
+            first,
+            portable_device_key("Pixel 7", r"\\?\USB#VID_18D1&PID_4EE1#abc#{6AC27878}",)
+        );
+        assert!(portable_device_key("手机", "x").starts_with("device-"));
+    }
+
+    #[test]
+    fn mass_storage_wpd_duplicates_are_filtered() {
+        assert!(!is_portable_device_instance_id(
+            r"\\?\SWD#WPDBUSENUMROOT#UMB#2&37C186B&0&STORAGE#VOLUME"
+        ));
+        assert!(is_portable_device_instance_id(
+            r"\\?\USB#VID_18D1&PID_4EE1#0a1b2c#{6ac27878}"
+        ));
     }
 
     #[test]

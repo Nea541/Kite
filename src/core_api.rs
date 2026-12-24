@@ -81,7 +81,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
-pub const CORE_API_CONTRACT_VERSION: u32 = 17;
+pub const CORE_API_CONTRACT_VERSION: u32 = 18;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 pub const CORE_CAPABILITY_SCHEMA_VERSION: u32 = 1;
 pub const CAPTURE_CAPABILITIES: &[&str] = &[
@@ -536,6 +536,16 @@ pub enum CoreRequest {
         max_bytes: Option<u64>,
         #[serde(default)]
         truncate: Option<bool>,
+    },
+    ThisPcList,
+    DevicesList,
+    NetworkInspect {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        server: Option<String>,
+        #[serde(default)]
+        include_shares: Option<bool>,
     },
     #[serde(rename = "capture.sources")]
     CaptureSources {
@@ -1687,6 +1697,20 @@ impl CoreRequest {
             } => (
                 "files_read_text",
                 json!({ "path": path, "max_bytes": max_bytes, "truncate": truncate }),
+            ),
+            Self::ThisPcList => ("this_pc_list", json!({})),
+            Self::DevicesList => ("devices_list", json!({})),
+            Self::NetworkInspect {
+                path,
+                server,
+                include_shares,
+            } => (
+                "network_inspect",
+                json!({
+                    "path": path,
+                    "server": server,
+                    "include_shares": include_shares,
+                }),
             ),
             Self::CaptureSources { include_thumbnails } => (
                 "capture.sources",
@@ -3309,6 +3333,11 @@ impl CoreApi {
             "files_read_text" => self
                 .files_read_text(arguments)
                 .map(DispatchOutcome::unchanged),
+            "this_pc_list" => self.this_pc_list().map(DispatchOutcome::unchanged),
+            "devices_list" => self.devices_list().map(DispatchOutcome::unchanged),
+            "network_inspect" => self
+                .network_inspect(arguments)
+                .map(DispatchOutcome::unchanged),
             "files_create" => self.files_create(arguments).map(DispatchOutcome::changed),
             "files_open" => self.files_open(arguments).map(DispatchOutcome::changed),
             "tool_definitions" => self
@@ -4106,6 +4135,137 @@ impl CoreApi {
             "skipped": snapshot.skipped,
             "git_available": vcs.git_available(),
             "svn_available": vcs.svn_available(),
+        }))
+    }
+
+    fn this_pc_list(&self) -> Result<Value, CoreError> {
+        use crate::devices::VolumeKind;
+
+        let snapshot = crate::devices::snapshot();
+        let volumes = snapshot
+            .volumes
+            .iter()
+            .map(volume_location_value)
+            .collect::<Vec<_>>();
+        let network_locations = snapshot
+            .volumes
+            .iter()
+            .filter(|volume| volume.kind == VolumeKind::Network)
+            .map(network_location_value)
+            .collect::<Vec<_>>();
+        let portable_devices = snapshot
+            .portable_devices
+            .iter()
+            .map(portable_device_value)
+            .collect::<Vec<_>>();
+        let counts = json!({
+            "volumes": snapshot.volumes.len(),
+            "local_volumes": snapshot
+                .volumes
+                .iter()
+                .filter(|volume| volume.kind != VolumeKind::Network)
+                .count(),
+            "network_locations": network_locations.len(),
+            "portable_devices": portable_devices.len(),
+        });
+        Ok(json!({
+            "computer_name": local_computer_name(),
+            "volumes": volumes,
+            "network_locations": network_locations,
+            "portable_devices": portable_devices,
+            "counts": counts,
+        }))
+    }
+
+    fn devices_list(&self) -> Result<Value, CoreError> {
+        let snapshot = crate::devices::snapshot();
+        let devices = snapshot
+            .portable_devices
+            .iter()
+            .map(portable_device_value)
+            .collect::<Vec<_>>();
+        let total = devices.len();
+        Ok(json!({
+            "devices": devices,
+            "total": total,
+        }))
+    }
+
+    fn network_inspect(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let path_argument = optional_string(arguments, "path")?.filter(|value| !value.is_empty());
+        let server_argument =
+            optional_string(arguments, "server")?.filter(|value| !value.is_empty());
+        let include_shares = optional_bool(arguments, "include_shares")?.unwrap_or(false);
+        if path_argument.is_some() && server_argument.is_some() {
+            return Err(CoreError::invalid_args(
+                "network_inspect accepts either path or server, not both",
+            ));
+        }
+
+        let (input_path, mapped, unc, server) = if let Some(path_text) = path_argument {
+            let path = PathBuf::from(path_text);
+            let mapped = crate::network::mapped_drive_info(&path);
+            let unc = crate::network::resolve_unc(&path);
+            let server = unc
+                .as_deref()
+                .and_then(crate::network::server_of)
+                .or_else(|| crate::network::server_of(&path));
+            (Some(path), mapped, unc, server)
+        } else if let Some(server_text) = server_argument {
+            let server = server_text.trim_matches(['\\', '/']);
+            if server.is_empty()
+                || server.contains(['\\', '/', ' '])
+                || server.contains(char::is_whitespace)
+            {
+                return Err(CoreError::invalid_args(
+                    "server must be a host name or IP address",
+                ));
+            }
+            (None, None, None, Some(server.to_string()))
+        } else {
+            return Err(CoreError::invalid_args(
+                "network_inspect requires path or server",
+            ));
+        };
+        let Some(server) = server else {
+            return Err(CoreError::invalid_args(
+                "path must be a UNC path or a mapped network drive",
+            ));
+        };
+
+        let reach = crate::network::probe_server(&server);
+        let message = crate::network::describe_reach(reach, &server);
+        let mut shares = Vec::new();
+        let mut shares_error = None;
+        if include_shares {
+            if reach == crate::network::Reach::Down {
+                shares_error = message.clone();
+            } else {
+                match crate::network::list_shares(&server) {
+                    Ok(found) => {
+                        shares = found
+                            .iter()
+                            .map(|share| network_share_value(&server, share))
+                            .collect();
+                    }
+                    Err(error) => {
+                        shares_error = Some(crate::network::describe_io_error(&error, true).0);
+                    }
+                }
+            }
+        }
+
+        Ok(json!({
+            "path": input_path,
+            "server": server,
+            "mapped_drive": mapped.as_ref().map(|info| format!("{}:", info.drive)),
+            "label": mapped.as_ref().and_then(|info| info.label.clone()),
+            "unc": unc,
+            "reach": reach.as_str(),
+            "message": message,
+            "include_shares": include_shares,
+            "shares": shares,
+            "shares_error": shares_error,
         }))
     }
 
@@ -5723,6 +5883,37 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             true,
             false,
             false,
+        ),
+        spec(
+            "this_pc_list",
+            "List This PC locations from the core device/network model: storage volumes, mapped network drives, and portable devices.",
+            schema(json!({}), &[]),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "devices_list",
+            "List connected portable devices (MTP/PTP) with stable ids, excluding mass-storage drives already shown under This PC.",
+            schema(json!({}), &[]),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "network_inspect",
+            "Inspect an SMB path, mapped drive, or server: resolve its UNC target and probe reachability, optionally enumerating disk shares. This capability touches the network.",
+            schema(
+                json!({
+                    "path": { "type": "string", "minLength": 1 },
+                    "server": { "type": "string", "minLength": 1 },
+                    "include_shares": { "type": "boolean" }
+                }),
+                &[],
+            ),
+            true,
+            false,
+            true,
         ),
         spec_with_idempotent(
             "files_create",
@@ -8912,6 +9103,109 @@ fn parse_tool_policy(value: &Value) -> Result<ToolPolicy, CoreError> {
     })
 }
 
+fn volume_kind_name(kind: crate::devices::VolumeKind) -> &'static str {
+    match kind {
+        crate::devices::VolumeKind::Usb => "usb",
+        crate::devices::VolumeKind::Removable => "removable",
+        crate::devices::VolumeKind::Fixed => "fixed",
+        crate::devices::VolumeKind::Optical => "optical",
+        crate::devices::VolumeKind::Network => "network",
+        crate::devices::VolumeKind::Other => "other",
+    }
+}
+
+fn drive_letter_value(path: &Path) -> Option<String> {
+    let text = path.to_str()?;
+    let mut characters = text.chars();
+    let letter = characters.next().filter(char::is_ascii_alphabetic)?;
+    (characters.next() == Some(':')).then(|| format!("{letter}:"))
+}
+
+fn volume_location_value(volume: &crate::devices::StorageVolume) -> Value {
+    let used_bytes = volume
+        .total_bytes
+        .zip(volume.free_bytes)
+        .map(|(total, free)| total.saturating_sub(free));
+    let usage_percent = volume
+        .total_bytes
+        .filter(|total| *total > 0)
+        .zip(volume.free_bytes)
+        .map(|(total, free)| {
+            let used = total.saturating_sub(free) as f64;
+            ((used / total as f64) * 1000.0).round() / 10.0
+        });
+    let network = crate::network::mapped_drive_info(&volume.path).map(|info| {
+        json!({
+            "unc_path": info.unc,
+            "label": info.label,
+            "connected": info.connected,
+        })
+    });
+    let mut value = json!({
+        "path": volume.path,
+        "name": volume.volume_name,
+        "device_name": volume.device_name,
+        "kind": volume_kind_name(volume.kind),
+        "drive_letter": drive_letter_value(&volume.path),
+        "free_bytes": volume.free_bytes,
+        "total_bytes": volume.total_bytes,
+        "used_bytes": used_bytes,
+        "usage_percent": usage_percent,
+        "capacity_label": volume.capacity_label(),
+        "read_only": matches!(volume.kind, crate::devices::VolumeKind::Optical),
+    });
+    if let Some(network) = network {
+        value["network"] = network;
+    }
+    value
+}
+
+fn network_location_value(volume: &crate::devices::StorageVolume) -> Value {
+    let mapped = crate::network::mapped_drive_info(&volume.path);
+    json!({
+        "path": volume.path,
+        "label": volume.volume_name,
+        "drive_letter": drive_letter_value(&volume.path),
+        "unc_path": mapped.as_ref().map(|info| info.unc.clone()),
+        "connected": mapped.as_ref().is_none_or(|info| info.connected),
+        "free_bytes": volume.free_bytes,
+        "total_bytes": volume.total_bytes,
+    })
+}
+
+fn portable_device_value(device: &crate::devices::PortableDevice) -> Value {
+    json!({
+        "id": crate::devices::portable_device_id(device),
+        "name": device.name,
+        "shell_path": device.shell_path,
+    })
+}
+
+fn network_share_value(server: &str, share: &crate::network::Share) -> Value {
+    json!({
+        "name": share.name,
+        "kind": share.kind,
+        "type": share.type_name(),
+        "disk": share.is_disk(),
+        "special": share.is_special(),
+        "hidden": share.is_special() || share.is_ipc(),
+        "visible": share.is_visible(),
+        "path": format!(r"\\{server}\{}", share.name),
+    })
+}
+
+fn local_computer_name() -> Option<String> {
+    std::env::var_os("COMPUTERNAME")
+        .or_else(|| std::env::var_os("HOSTNAME"))
+        .map(|value| value.to_string_lossy().trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            sysinfo::System::host_name()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+}
+
 fn file_entry_value(entry: &crate::fs::FileEntry) -> Value {
     json!({
         "path": entry.path,
@@ -8975,11 +9269,41 @@ mod tests {
         assert!(names.contains("agent_run"));
         assert!(names.contains("agent_session_prompt"));
         assert!(names.contains("files_read_text"));
+        assert!(names.contains("this_pc_list"));
+        assert!(names.contains("devices_list"));
+        assert!(names.contains("network_inspect"));
         assert!(names.contains("files_copy"));
         assert!(names.contains("files_operation_status"));
         assert!(names.contains("updater_check"));
         assert!(names.contains("updater_install"));
         assert!(!resource_specs().is_empty());
+    }
+
+    #[test]
+    fn location_core_api_reports_this_pc_and_devices() {
+        let mut api = CoreApi::new();
+        let context = ExecutionContext {
+            read_only: true,
+            ..Default::default()
+        };
+        let this_pc = api
+            .invoke("this_pc_list", json!({}), context.clone())
+            .expect("this_pc_list");
+        assert!(this_pc.data["volumes"].is_array());
+        assert!(this_pc.data["network_locations"].is_array());
+        assert!(this_pc.data["portable_devices"].is_array());
+        assert!(this_pc.data["counts"]["volumes"].is_u64());
+
+        let devices = api
+            .invoke("devices_list", json!({}), context.clone())
+            .expect("devices_list");
+        assert!(devices.data["devices"].is_array());
+        assert!(devices.data["total"].is_u64());
+
+        let error = api
+            .invoke("network_inspect", json!({}), context)
+            .expect_err("network_inspect requires path or server");
+        assert_eq!(error.code, "invalid_arguments");
     }
 
     #[test]
