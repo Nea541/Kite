@@ -468,7 +468,7 @@ pub(crate) fn parse_sha256(value: &str) -> Result<String, String> {
     Ok(value.to_ascii_lowercase())
 }
 
-fn update_agent_with_https(proxy: Option<&str>, https_only: bool) -> ureq::Agent {
+pub(crate) fn update_agent_with_https(proxy: Option<&str>, https_only: bool) -> ureq::Agent {
     let mut builder = ureq::AgentBuilder::new()
         .https_only(https_only)
         .timeout_connect(Duration::from_secs(10))

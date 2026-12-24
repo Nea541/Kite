@@ -20,9 +20,10 @@ use url::Url;
 use zip::ZipArchive;
 
 use crate::core_api::{CoreError, CoreErrorKind};
+use crate::update_route::{RouteTrace, UpdateRoute};
 use crate::updater::{
     Sha256FileError, parse_release_version, parse_sha256, request_agents_for, sha256_file,
-    sha256_file_with_checkpoint, validate_asset_name,
+    sha256_file_with_checkpoint, update_agent_with_https, validate_asset_name,
 };
 
 const MAX_RELEASE_BYTES: u64 = 1024 * 1024;
@@ -1113,16 +1114,39 @@ impl UpdaterCapability {
             .get("include_release_notes")
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let route = UpdateRoute::from_setting(
+            arguments
+                .get("download_route")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        );
+        let route_trace = RouteTrace::new(route.clone());
 
         let primary = match channel {
             UpdateChannel::Stable => self
-                .fetch_release(self.config.release_api_url.as_str())
+                .fetch_release(self.config.release_api_url.as_str(), &route, &route_trace)
                 .and_then(|release| {
-                    self.evaluate_release(release, target, channel, include_notes, "release_api")
+                    self.evaluate_release(
+                        release,
+                        target,
+                        channel,
+                        include_notes,
+                        "release_api",
+                        &route_trace,
+                    )
                 }),
-            UpdateChannel::Preview => self.fetch_preview_release(target).and_then(|release| {
-                self.evaluate_release(release, target, channel, include_notes, "release_api")
-            }),
+            UpdateChannel::Preview => self
+                .fetch_preview_release(target, &route, &route_trace)
+                .and_then(|release| {
+                    self.evaluate_release(
+                        release,
+                        target,
+                        channel,
+                        include_notes,
+                        "release_api",
+                        &route_trace,
+                    )
+                }),
         };
         let primary_error = match primary {
             Ok(value) => return Ok(value),
@@ -1141,7 +1165,7 @@ impl UpdaterCapability {
 
         let fallback = match channel {
             UpdateChannel::Stable => self
-                .fetch_release_page_fallback(target)
+                .fetch_release_page_fallback(target, &route, &route_trace)
                 .and_then(|release| {
                     self.evaluate_release(
                         release,
@@ -1149,20 +1173,21 @@ impl UpdaterCapability {
                         channel,
                         include_notes,
                         "release_page_fallback",
+                        &route_trace,
                     )
                 }),
-            UpdateChannel::Preview => {
-                self.fetch_preview_release_from_feed(target)
-                    .and_then(|release| {
-                        self.evaluate_release(
-                            release,
-                            target,
-                            channel,
-                            include_notes,
-                            "release_feed_fallback",
-                        )
-                    })
-            }
+            UpdateChannel::Preview => self
+                .fetch_preview_release_from_feed(target, &route, &route_trace)
+                .and_then(|release| {
+                    self.evaluate_release(
+                        release,
+                        target,
+                        channel,
+                        include_notes,
+                        "release_feed_fallback",
+                        &route_trace,
+                    )
+                }),
         };
         match fallback {
             Ok(value) => Ok(value),
@@ -1185,6 +1210,7 @@ impl UpdaterCapability {
         channel: UpdateChannel,
         include_notes: bool,
         source: &str,
+        route_trace: &RouteTrace,
     ) -> Result<Value, CoreError> {
         let current = &self.config.current_version;
         let latest = parse_release_version(&release.tag_name).map_err(|error| {
@@ -1235,6 +1261,7 @@ impl UpdaterCapability {
             },
             "channel": channel.as_str(),
             "source": source,
+            "route_used": route_trace.status(),
             "latest": {
                 "version": latest.to_string(),
                 "release_tag": release_tag,
@@ -1274,8 +1301,19 @@ impl UpdaterCapability {
         })
     }
 
-    fn fetch_release(&self, url: &str) -> Result<GithubRelease, CoreError> {
-        let bytes = self.http_get_bytes(url, "application/vnd.github+json", MAX_RELEASE_BYTES)?;
+    fn fetch_release(
+        &self,
+        url: &str,
+        route: &UpdateRoute,
+        trace: &RouteTrace,
+    ) -> Result<GithubRelease, CoreError> {
+        let bytes = self.http_get_bytes(
+            url,
+            "application/vnd.github+json",
+            MAX_RELEASE_BYTES,
+            route,
+            trace,
+        )?;
         serde_json::from_slice::<GithubRelease>(&bytes).map_err(|error| {
             updater_error(
                 "updater_release_invalid",
@@ -1286,11 +1324,17 @@ impl UpdaterCapability {
         })
     }
 
-    fn fetch_release_list(&self) -> Result<Vec<GithubRelease>, CoreError> {
+    fn fetch_release_list(
+        &self,
+        route: &UpdateRoute,
+        trace: &RouteTrace,
+    ) -> Result<Vec<GithubRelease>, CoreError> {
         let bytes = self.http_get_bytes(
             self.config.releases_api_url.as_str(),
             "application/vnd.github+json",
             MAX_RELEASE_LIST_BYTES,
+            route,
+            trace,
         )?;
         serde_json::from_slice::<Vec<GithubRelease>>(&bytes).map_err(|error| {
             updater_error(
@@ -1302,9 +1346,14 @@ impl UpdaterCapability {
         })
     }
 
-    fn fetch_preview_release(&self, target: UpdaterTarget) -> Result<GithubRelease, CoreError> {
+    fn fetch_preview_release(
+        &self,
+        target: UpdaterTarget,
+        route: &UpdateRoute,
+        trace: &RouteTrace,
+    ) -> Result<GithubRelease, CoreError> {
         let mut releases = self
-            .fetch_release_list()?
+            .fetch_release_list(route, trace)?
             .into_iter()
             .filter_map(|release| {
                 if release.draft {
@@ -1346,11 +1395,15 @@ impl UpdaterCapability {
     fn fetch_preview_release_from_feed(
         &self,
         target: UpdaterTarget,
+        route: &UpdateRoute,
+        trace: &RouteTrace,
     ) -> Result<GithubRelease, CoreError> {
         let bytes = self.http_get_bytes(
             self.config.release_feed_url.as_str(),
             "application/atom+xml",
             MAX_RELEASE_LIST_BYTES,
+            route,
+            trace,
         )?;
         let feed = String::from_utf8(bytes).map_err(|error| {
             updater_error(
@@ -1401,7 +1454,7 @@ impl UpdaterCapability {
             let asset_name = target.expected_asset(&version);
             let checksum_url = format!("{}{tag}/SHA256SUMS.txt", self.config.download_prefix);
             let Ok(checksum_bytes) =
-                self.http_get_bytes(&checksum_url, "text/plain", MAX_RELEASE_BYTES)
+                self.http_get_bytes(&checksum_url, "text/plain", MAX_RELEASE_BYTES, route, trace)
             else {
                 continue;
             };
@@ -1444,9 +1497,15 @@ impl UpdaterCapability {
     fn fetch_release_page_fallback(
         &self,
         target: UpdaterTarget,
+        route: &UpdateRoute,
+        trace: &RouteTrace,
     ) -> Result<GithubRelease, CoreError> {
-        let response =
-            self.http_get_response(self.config.release_page_url.as_str(), "text/html")?;
+        let response = self.http_get_response(
+            self.config.release_page_url.as_str(),
+            "text/html",
+            route,
+            trace,
+        )?;
         let final_url = response.get_url().to_string();
         drop(response);
         let tag = final_url
@@ -1473,7 +1532,8 @@ impl UpdaterCapability {
         })?;
         let asset_name = target.expected_asset(&version);
         let checksum_url = format!("{}{tag}/SHA256SUMS.txt", self.config.download_prefix);
-        let checksum_bytes = self.http_get_bytes(&checksum_url, "text/plain", MAX_RELEASE_BYTES)?;
+        let checksum_bytes =
+            self.http_get_bytes(&checksum_url, "text/plain", MAX_RELEASE_BYTES, route, trace)?;
         let checksums = String::from_utf8(checksum_bytes).map_err(|error| {
             updater_error(
                 "updater_checksum_invalid",
@@ -1784,49 +1844,43 @@ impl UpdaterCapability {
         Ok(artifact)
     }
 
-    fn http_agents(&self) -> Vec<ureq::Agent> {
+    fn direct_http_agents(&self, url: &str) -> Vec<ureq::Agent> {
         if self.config.fixture_mode {
-            vec![direct_http_agent(false)]
+            vec![direct_http_agent(!url.starts_with("http://"))]
         } else {
-            request_agents_for(true)
+            request_agents_for(!url.starts_with("http://"))
         }
     }
 
-    fn http_get_response(&self, url: &str, accept: &str) -> Result<ureq::Response, CoreError> {
+    fn http_get_response(
+        &self,
+        url: &str,
+        accept: &str,
+        route: &UpdateRoute,
+        trace: &RouteTrace,
+    ) -> Result<ureq::Response, CoreError> {
         let mut last_error = None;
-        for agent in self.http_agents() {
-            match agent
-                .get(url)
-                .set("Accept", accept)
-                .set("X-GitHub-Api-Version", "2022-11-28")
-                .set("User-Agent", USER_AGENT)
-                .call()
-            {
+        if !route.is_direct() {
+            let request_url = route.requested_url(url);
+            let agent = update_agent_with_https(
+                route.proxy_url().as_deref(),
+                !request_url.starts_with("http://"),
+            );
+            match update_get_response(&agent, &request_url, accept) {
+                Ok(response) => {
+                    trace.record_route_success();
+                    return Ok(response);
+                }
+                Err(error) => {
+                    trace.record_fallback(error.message.clone());
+                    last_error = Some(error);
+                }
+            }
+        }
+        for agent in self.direct_http_agents(url) {
+            match update_get_response(&agent, url, accept) {
                 Ok(response) => return Ok(response),
-                Err(ureq::Error::Status(status, _)) if status == 429 || status == 403 => {
-                    last_error = Some(updater_error(
-                        "updater_rate_limited",
-                        CoreErrorKind::External,
-                        true,
-                        "GitHub Release request was rate limited",
-                    ));
-                }
-                Err(ureq::Error::Status(status, _)) => {
-                    last_error = Some(updater_error(
-                        "updater_release_api_unavailable",
-                        CoreErrorKind::External,
-                        true,
-                        format!("fixed Release source returned HTTP {status}"),
-                    ));
-                }
-                Err(ureq::Error::Transport(_)) => {
-                    last_error = Some(updater_error(
-                        "updater_network_unavailable",
-                        CoreErrorKind::External,
-                        true,
-                        "cannot reach the fixed Kite Release source",
-                    ));
-                }
+                Err(error) => last_error = Some(error),
             }
         }
         Err(last_error.unwrap_or_else(|| {
@@ -1839,8 +1893,15 @@ impl UpdaterCapability {
         }))
     }
 
-    fn http_get_bytes(&self, url: &str, accept: &str, limit: u64) -> Result<Vec<u8>, CoreError> {
-        let response = self.http_get_response(url, accept)?;
+    fn http_get_bytes(
+        &self,
+        url: &str,
+        accept: &str,
+        limit: u64,
+        route: &UpdateRoute,
+        trace: &RouteTrace,
+    ) -> Result<Vec<u8>, CoreError> {
+        let response = self.http_get_response(url, accept, route, trace)?;
         let mut reader = response.into_reader().take(limit + 1);
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).map_err(|_| {
@@ -1936,6 +1997,12 @@ impl UpdaterCapability {
             .get("artifact")
             .ok_or_else(|| CoreError::invalid_args("artifact is required"))?;
         let artifact = self.parse_artifact(artifact_value, true)?;
+        let route = UpdateRoute::from_setting(
+            arguments
+                .get("download_route")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        );
         let resume_policy = arguments
             .get("resume_policy")
             .and_then(Value::as_str)
@@ -2035,18 +2102,36 @@ impl UpdaterCapability {
         )?;
         let worker_operation = operation.clone();
         let auto_resume = resume_policy == "auto";
-        thread::spawn(move || {
-            if let Err(error) = run_download(
-                artifact,
-                destination,
-                partial,
-                meta_path,
-                auto_resume,
-                worker_operation.clone(),
-            ) {
-                let _ = worker_operation.complete_failure(error);
-            }
-        });
+        let route = DownloadRouteContext {
+            trace: RouteTrace::new(route.clone()),
+            route,
+        };
+        thread::Builder::new()
+            .name("kite-update-download".to_string())
+            .spawn(move || {
+                let _ = thread_priority::set_current_thread_priority(
+                    thread_priority::ThreadPriority::Min,
+                );
+                if let Err(error) = run_download(
+                    artifact,
+                    destination,
+                    partial,
+                    meta_path,
+                    auto_resume,
+                    route,
+                    worker_operation.clone(),
+                ) {
+                    let _ = worker_operation.complete_failure(error);
+                }
+            })
+            .map_err(|error| {
+                updater_error(
+                    "updater_internal_error",
+                    CoreErrorKind::Internal,
+                    true,
+                    format!("cannot start updater download worker: {error}"),
+                )
+            })?;
         let data = operation.envelope(0, true, wait_ms)?;
         Ok((data, true, false))
     }
@@ -2376,12 +2461,18 @@ struct PartialMeta {
     downloaded_bytes: u64,
 }
 
+struct DownloadRouteContext {
+    route: UpdateRoute,
+    trace: RouteTrace,
+}
+
 fn run_download(
     artifact: ArtifactRef,
     destination: PathBuf,
     partial: PathBuf,
     meta_path: PathBuf,
     auto_resume: bool,
+    route: DownloadRouteContext,
     operation: Arc<UpdaterOperation>,
 ) -> Result<(), CoreError> {
     operation.set_phase(OperationPhase::Preparing)?;
@@ -2437,20 +2528,121 @@ fn run_download(
     )?;
     operation.update_progress(ProgressSnapshot::bytes(offset, artifact.size), true)?;
 
-    let mut last_error = None;
-    for attempt in 0..=DOWNLOAD_RETRY_DELAYS.len() {
-        if attempt > 0 {
-            thread::sleep(DOWNLOAD_RETRY_DELAYS[attempt - 1]);
+    let mut force_direct = false;
+    loop {
+        let mut last_error = None;
+        for attempt in 0..=DOWNLOAD_RETRY_DELAYS.len() {
+            if attempt > 0 {
+                thread::sleep(DOWNLOAD_RETRY_DELAYS[attempt - 1]);
+            }
+            operation.checkpoint()?;
+            operation.set_phase(OperationPhase::Connecting)?;
+            let route_for_attempt = (!force_direct).then_some(&route.route);
+            match download_attempt(
+                &artifact,
+                &partial,
+                &meta_path,
+                offset,
+                &operation,
+                route_for_attempt,
+                &route.trace,
+            ) {
+                Ok((resumed, response_etag, response_last_modified)) => {
+                    offset = fs::metadata(&partial)
+                        .map(|meta| meta.len())
+                        .unwrap_or(offset);
+                    etag = response_etag.or(etag);
+                    last_modified = response_last_modified.or(last_modified);
+                    write_partial_meta(
+                        &meta_path,
+                        &PartialMeta {
+                            schema_version: 1,
+                            artifact_id: artifact.artifact_id.clone(),
+                            release_tag: artifact.release_tag.clone(),
+                            target: artifact.target.clone(),
+                            asset_name: artifact.asset_name.clone(),
+                            expected_size: artifact.size,
+                            expected_sha256: artifact.sha256.clone(),
+                            etag: etag.clone(),
+                            last_modified: last_modified.clone(),
+                            downloaded_bytes: offset,
+                        },
+                    )?;
+                    if resumed > 0 {
+                        let _ = operation.set_partial(
+                            PartialState {
+                                artifact_path: Some(partial.to_string_lossy().to_string()),
+                                verified: false,
+                                resumed_from_bytes: resumed,
+                                ..PartialState::default()
+                            },
+                            RecoveryState::resume(
+                                Some(partial.to_string_lossy().to_string()),
+                                offset,
+                            ),
+                        );
+                    }
+                    break;
+                }
+                Err(error)
+                    if matches!(error.code.as_str(), "updater_cancelled" | "updater_timeout") =>
+                {
+                    return Err(error);
+                }
+                Err(error) => {
+                    offset = fs::metadata(&partial).map(|meta| meta.len()).unwrap_or(0);
+                    if !error.retryable {
+                        return Err(error);
+                    }
+                    last_error = Some(error);
+                }
+            }
+        }
+        if !partial.is_file() {
+            return Err(last_error.unwrap_or_else(|| {
+                updater_error(
+                    "updater_transfer_interrupted",
+                    CoreErrorKind::External,
+                    true,
+                    "updater download did not produce a partial file",
+                )
+            }));
         }
         operation.checkpoint()?;
-        operation.set_phase(OperationPhase::Connecting)?;
-        match download_attempt(&artifact, &partial, &meta_path, offset, &operation) {
-            Ok((resumed, response_etag, response_last_modified)) => {
-                offset = fs::metadata(&partial)
-                    .map(|meta| meta.len())
-                    .unwrap_or(offset);
-                etag = response_etag.or(etag);
-                last_modified = response_last_modified.or(last_modified);
+        let actual_size = fs::metadata(&partial)
+            .map_err(|error| {
+                updater_error(
+                    "updater_artifact_unreadable",
+                    CoreErrorKind::Forbidden,
+                    false,
+                    format!("cannot inspect downloaded partial: {error}"),
+                )
+            })?
+            .len();
+        if artifact.size > 0 && actual_size < artifact.size {
+            return Err(last_error.unwrap_or_else(|| {
+                updater_error(
+                    "updater_transfer_interrupted",
+                    CoreErrorKind::External,
+                    true,
+                    "download ended before the expected artifact size",
+                )
+            }));
+        }
+        if artifact.size > 0 && actual_size != artifact.size {
+            let route_can_retry = !force_direct
+                && !route.route.is_direct()
+                && !route.trace.status().is_some_and(|status| status.fell_back);
+            if route_can_retry {
+                let _ = remove_if_exists(&partial);
+                let _ = remove_if_exists(&meta_path);
+                route
+                    .trace
+                    .record_fallback("下载大小校验失败，已回退到 GitHub 直连");
+                force_direct = true;
+                offset = 0;
+                etag = None;
+                last_modified = None;
                 write_partial_meta(
                     &meta_path,
                     &PartialMeta {
@@ -2461,145 +2653,180 @@ fn run_download(
                         asset_name: artifact.asset_name.clone(),
                         expected_size: artifact.size,
                         expected_sha256: artifact.sha256.clone(),
-                        etag: etag.clone(),
-                        last_modified: last_modified.clone(),
-                        downloaded_bytes: offset,
+                        etag: None,
+                        last_modified: None,
+                        downloaded_bytes: 0,
                     },
                 )?;
-                if resumed > 0 {
-                    let _ = operation.set_partial(
-                        PartialState {
-                            artifact_path: Some(partial.to_string_lossy().to_string()),
-                            verified: false,
-                            resumed_from_bytes: resumed,
-                            ..PartialState::default()
-                        },
-                        RecoveryState::resume(Some(partial.to_string_lossy().to_string()), offset),
-                    );
-                }
-                break;
+                operation.set_partial(
+                    PartialState {
+                        artifact_path: Some(partial.to_string_lossy().to_string()),
+                        verified: false,
+                        resumed_from_bytes,
+                        ..PartialState::default()
+                    },
+                    RecoveryState::resume(Some(partial.to_string_lossy().to_string()), 0),
+                )?;
+                operation.update_progress(ProgressSnapshot::bytes(0, artifact.size), true)?;
+                continue;
             }
-            Err(error)
-                if matches!(error.code.as_str(), "updater_cancelled" | "updater_timeout") =>
-            {
-                return Err(error);
+            let _ = remove_if_exists(&partial);
+            let _ = remove_if_exists(&meta_path);
+            return Err(updater_error(
+                "updater_size_mismatch",
+                CoreErrorKind::PreconditionFailed,
+                true,
+                format!(
+                    "downloaded size mismatch: expected {}, actual {actual_size}",
+                    artifact.size
+                ),
+            ));
+        }
+
+        operation.set_phase(OperationPhase::Verifying)?;
+        operation.update_progress(
+            ProgressSnapshot {
+                unit: "steps",
+                completed: 1,
+                total: Some(2),
+                current_step: "verifying".to_string(),
+                indeterminate: false,
+            },
+            true,
+        )?;
+        operation.checkpoint()?;
+        let actual_sha256 = sha256_file_for_operation(&partial, &operation)?;
+        if actual_sha256 != artifact.sha256 {
+            let route_can_retry = !force_direct
+                && !route.route.is_direct()
+                && !route.trace.status().is_some_and(|status| status.fell_back);
+            if route_can_retry {
+                let _ = remove_if_exists(&partial);
+                let _ = remove_if_exists(&meta_path);
+                route
+                    .trace
+                    .record_fallback("下载内容未通过 SHA-256 校验，已回退到 GitHub 直连");
+                force_direct = true;
+                offset = 0;
+                etag = None;
+                last_modified = None;
+                write_partial_meta(
+                    &meta_path,
+                    &PartialMeta {
+                        schema_version: 1,
+                        artifact_id: artifact.artifact_id.clone(),
+                        release_tag: artifact.release_tag.clone(),
+                        target: artifact.target.clone(),
+                        asset_name: artifact.asset_name.clone(),
+                        expected_size: artifact.size,
+                        expected_sha256: artifact.sha256.clone(),
+                        etag: None,
+                        last_modified: None,
+                        downloaded_bytes: 0,
+                    },
+                )?;
+                operation.set_partial(
+                    PartialState {
+                        artifact_path: Some(partial.to_string_lossy().to_string()),
+                        verified: false,
+                        resumed_from_bytes,
+                        ..PartialState::default()
+                    },
+                    RecoveryState::resume(Some(partial.to_string_lossy().to_string()), 0),
+                )?;
+                operation.update_progress(ProgressSnapshot::bytes(0, artifact.size), true)?;
+                continue;
             }
-            Err(error) => {
-                offset = fs::metadata(&partial).map(|meta| meta.len()).unwrap_or(0);
-                if !error.retryable {
-                    return Err(error);
-                }
-                last_error = Some(error);
-            }
+            let _ = remove_if_exists(&partial);
+            let _ = remove_if_exists(&meta_path);
+            return Err(updater_error(
+                "updater_checksum_mismatch",
+                CoreErrorKind::PreconditionFailed,
+                true,
+                "downloaded artifact SHA-256 does not match the Release identity",
+            )
+            .with_details(json!({
+                "expected_sha256": artifact.sha256,
+                "actual_sha256": actual_sha256,
+            })));
+        }
+
+        operation.record_artifact_verified(artifact.clone())?;
+        operation.checkpoint()?;
+        operation.set_phase(OperationPhase::Staging)?;
+        if destination.exists() {
+            remove_if_exists(&destination)?;
+        }
+        fs::rename(&partial, &destination).map_err(|error| {
+            updater_error(
+                "updater_local_storage_unavailable",
+                CoreErrorKind::External,
+                true,
+                format!("cannot publish downloaded artifact: {error}"),
+            )
+        })?;
+        remove_if_exists(&meta_path)?;
+        operation.set_phase(OperationPhase::Cleanup)?;
+        let partial_state = PartialState {
+            artifact_path: Some(destination.to_string_lossy().to_string()),
+            verified: true,
+            resumed_from_bytes: offset,
+            ..PartialState::default()
+        };
+        operation.complete_success(
+            json!({
+                "artifact": artifact.to_value(),
+                "artifact_path": destination.to_string_lossy(),
+                "verified": true,
+                "reused_existing": false,
+                "downloaded_bytes": actual_size,
+                "resumed_from_bytes": resumed_from_bytes,
+                "route_used": route.trace.status(),
+            }),
+            PartialState {
+                resumed_from_bytes,
+                ..partial_state
+            },
+        )?;
+        return Ok(());
+    }
+}
+
+struct DownloadAgent {
+    agent: ureq::Agent,
+    url: String,
+    via_route: bool,
+}
+
+fn download_agents(artifact: &ArtifactRef, route: Option<&UpdateRoute>) -> Vec<DownloadAgent> {
+    let mut agents = Vec::new();
+    if let Some(route) = route.filter(|route| !route.is_direct()) {
+        let url = route.requested_url(&artifact.asset_url);
+        agents.push(DownloadAgent {
+            agent: update_agent_with_https(
+                route.proxy_url().as_deref(),
+                !url.starts_with("http://"),
+            ),
+            url,
+            via_route: true,
+        });
+    }
+    if artifact.asset_url.starts_with("http://") {
+        agents.push(DownloadAgent {
+            agent: direct_http_agent(false),
+            url: artifact.asset_url.clone(),
+            via_route: false,
+        });
+    } else {
+        for agent in request_agents_for(true) {
+            agents.push(DownloadAgent {
+                agent,
+                url: artifact.asset_url.clone(),
+                via_route: false,
+            });
         }
     }
-    if !partial.is_file() {
-        return Err(last_error.unwrap_or_else(|| {
-            updater_error(
-                "updater_transfer_interrupted",
-                CoreErrorKind::External,
-                true,
-                "updater download did not produce a partial file",
-            )
-        }));
-    }
-    operation.checkpoint()?;
-    let actual_size = fs::metadata(&partial)
-        .map_err(|error| {
-            updater_error(
-                "updater_artifact_unreadable",
-                CoreErrorKind::Forbidden,
-                false,
-                format!("cannot inspect downloaded partial: {error}"),
-            )
-        })?
-        .len();
-    if artifact.size > 0 && actual_size < artifact.size {
-        return Err(last_error.unwrap_or_else(|| {
-            updater_error(
-                "updater_transfer_interrupted",
-                CoreErrorKind::External,
-                true,
-                "download ended before the expected artifact size",
-            )
-        }));
-    }
-    if artifact.size > 0 && actual_size != artifact.size {
-        let _ = remove_if_exists(&partial);
-        let _ = remove_if_exists(&meta_path);
-        return Err(updater_error(
-            "updater_size_mismatch",
-            CoreErrorKind::PreconditionFailed,
-            true,
-            format!(
-                "downloaded size mismatch: expected {}, actual {actual_size}",
-                artifact.size
-            ),
-        ));
-    }
-    operation.set_phase(OperationPhase::Verifying)?;
-    operation.update_progress(
-        ProgressSnapshot {
-            unit: "steps",
-            completed: 1,
-            total: Some(2),
-            current_step: "verifying".to_string(),
-            indeterminate: false,
-        },
-        true,
-    )?;
-    operation.checkpoint()?;
-    let actual_sha256 = sha256_file_for_operation(&partial, &operation)?;
-    if actual_sha256 != artifact.sha256 {
-        let _ = remove_if_exists(&partial);
-        let _ = remove_if_exists(&meta_path);
-        return Err(updater_error(
-            "updater_checksum_mismatch",
-            CoreErrorKind::PreconditionFailed,
-            true,
-            "downloaded artifact SHA-256 does not match the Release identity",
-        )
-        .with_details(json!({
-            "expected_sha256": artifact.sha256,
-            "actual_sha256": actual_sha256,
-        })));
-    }
-    operation.record_artifact_verified(artifact.clone())?;
-    operation.checkpoint()?;
-    operation.set_phase(OperationPhase::Staging)?;
-    if destination.exists() {
-        remove_if_exists(&destination)?;
-    }
-    fs::rename(&partial, &destination).map_err(|error| {
-        updater_error(
-            "updater_local_storage_unavailable",
-            CoreErrorKind::External,
-            true,
-            format!("cannot publish downloaded artifact: {error}"),
-        )
-    })?;
-    remove_if_exists(&meta_path)?;
-    operation.set_phase(OperationPhase::Cleanup)?;
-    let partial_state = PartialState {
-        artifact_path: Some(destination.to_string_lossy().to_string()),
-        verified: true,
-        resumed_from_bytes: offset,
-        ..PartialState::default()
-    };
-    operation.complete_success(
-        json!({
-            "artifact": artifact.to_value(),
-            "artifact_path": destination.to_string_lossy(),
-            "verified": true,
-            "reused_existing": false,
-            "downloaded_bytes": actual_size,
-            "resumed_from_bytes": resumed_from_bytes,
-        }),
-        PartialState {
-            resumed_from_bytes,
-            ..partial_state
-        },
-    )
+    agents
 }
 
 fn download_attempt(
@@ -2608,48 +2835,59 @@ fn download_attempt(
     meta_path: &Path,
     offset: u64,
     operation: &UpdaterOperation,
+    route: Option<&UpdateRoute>,
+    route_trace: &RouteTrace,
 ) -> Result<(u64, Option<String>, Option<String>), CoreError> {
     let mut last_error = None;
-    let agents = if artifact.asset_url.starts_with("http://") {
-        vec![direct_http_agent(false)]
-    } else {
-        request_agents_for(true)
-    };
-    for agent in agents {
+    for candidate in download_agents(artifact, route) {
         operation.checkpoint()?;
-        let mut request = agent
-            .get(&artifact.asset_url)
+        let mut request = candidate
+            .agent
+            .get(&candidate.url)
             .set("Accept", "application/octet-stream")
             .set("User-Agent", USER_AGENT);
         if offset > 0 {
             request = request.set("Range", &format!("bytes={offset}-"));
         }
         let response = match request.call() {
-            Ok(response) => response,
-            Err(ureq::Error::Status(status, _)) if retryable_http_status(status) => {
-                last_error = Some(updater_error(
-                    "updater_transfer_interrupted",
-                    CoreErrorKind::External,
-                    true,
-                    format!("artifact download returned retryable HTTP {status}"),
-                ));
-                continue;
+            Ok(response) => {
+                if candidate.via_route {
+                    route_trace.record_route_success();
+                }
+                response
             }
-            Err(ureq::Error::Status(status, _)) => {
-                return Err(updater_error(
-                    "updater_transfer_interrupted",
-                    CoreErrorKind::External,
-                    status >= 500,
-                    format!("artifact download returned HTTP {status}"),
-                ));
-            }
-            Err(ureq::Error::Transport(_)) => {
-                last_error = Some(updater_error(
-                    "updater_transfer_interrupted",
-                    CoreErrorKind::External,
-                    true,
-                    "artifact download transport was interrupted",
-                ));
+            Err(error) => {
+                let error = match error {
+                    ureq::Error::Status(status, _) if retryable_http_status(status) => {
+                        updater_error(
+                            "updater_transfer_interrupted",
+                            CoreErrorKind::External,
+                            true,
+                            format!("artifact download returned retryable HTTP {status}"),
+                        )
+                    }
+                    ureq::Error::Status(status, _) => updater_error(
+                        "updater_transfer_interrupted",
+                        CoreErrorKind::External,
+                        status >= 500,
+                        format!("artifact download returned HTTP {status}"),
+                    ),
+                    ureq::Error::Transport(_) => updater_error(
+                        "updater_transfer_interrupted",
+                        CoreErrorKind::External,
+                        true,
+                        "artifact download transport was interrupted",
+                    ),
+                };
+                if candidate.via_route {
+                    route_trace.record_fallback(error.message.clone());
+                    last_error = Some(error);
+                    continue;
+                }
+                if !error.retryable {
+                    return Err(error);
+                }
+                last_error = Some(error);
                 continue;
             }
         };
@@ -2660,12 +2898,18 @@ fn download_attempt(
         let append = status == 206 && offset > 0 && content_range_start == Some(offset);
         let start = if append { offset } else { 0 };
         if status != 200 && status != 206 {
-            return Err(updater_error(
+            let error = updater_error(
                 "updater_transfer_interrupted",
                 CoreErrorKind::External,
                 retryable_http_status(status),
                 format!("artifact download returned HTTP {status}"),
-            ));
+            );
+            if candidate.via_route {
+                route_trace.record_fallback(error.message.clone());
+                last_error = Some(error);
+                continue;
+            }
+            return Err(error);
         }
         let etag = response.header("ETag").map(str::to_string);
         let last_modified = response.header("Last-Modified").map(str::to_string);
@@ -3727,6 +3971,39 @@ fn content_range_start(value: &str) -> Option<u64> {
 
 fn retryable_http_status(status: u16) -> bool {
     matches!(status, 403 | 408 | 425 | 429 | 500 | 502 | 503 | 504)
+}
+
+fn update_get_response(
+    agent: &ureq::Agent,
+    url: &str,
+    accept: &str,
+) -> Result<ureq::Response, CoreError> {
+    agent
+        .get(url)
+        .set("Accept", accept)
+        .set("X-GitHub-Api-Version", "2022-11-28")
+        .set("User-Agent", USER_AGENT)
+        .call()
+        .map_err(|error| match error {
+            ureq::Error::Status(status, _) if status == 429 || status == 403 => updater_error(
+                "updater_rate_limited",
+                CoreErrorKind::External,
+                true,
+                "GitHub Release request was rate limited",
+            ),
+            ureq::Error::Status(status, _) => updater_error(
+                "updater_release_api_unavailable",
+                CoreErrorKind::External,
+                true,
+                format!("fixed Release source returned HTTP {status}"),
+            ),
+            ureq::Error::Transport(_) => updater_error(
+                "updater_network_unavailable",
+                CoreErrorKind::External,
+                true,
+                "cannot reach the fixed Kite Release source",
+            ),
+        })
 }
 
 fn direct_http_agent(https_only: bool) -> ureq::Agent {

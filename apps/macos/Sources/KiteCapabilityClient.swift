@@ -243,6 +243,25 @@ struct KiteUpdaterArtifact: Sendable {
     }
 }
 
+struct KiteUpdaterRouteStatus: Sendable, Equatable {
+    let kind: String
+    let host: String
+    let fellBack: Bool
+    let fallbackReason: String?
+
+    init?(value: Any?) {
+        guard let object = value as? [String: Any] else { return nil }
+        let host = kiteString(object, "host", fallback: "")
+        let kind = kiteString(object, "kind", fallback: "")
+        guard !host.isEmpty, !kind.isEmpty else { return nil }
+        self.kind = kind
+        self.host = host
+        fellBack = kiteBool(object, "fell_back", fallback: false)
+        let reason = kiteString(object, "fallback_reason", fallback: "")
+        fallbackReason = reason.isEmpty ? nil : reason
+    }
+}
+
 struct KiteUpdaterCheck: Sendable {
     let currentVersion: String
     let latestVersion: String
@@ -250,6 +269,8 @@ struct KiteUpdaterCheck: Sendable {
     let releaseNotes: String
     let updateAvailable: Bool
     let reason: String
+    let source: String
+    let routeUsed: KiteUpdaterRouteStatus?
     let artifact: KiteUpdaterArtifact?
     let installSupported: Bool
     let installTargetPath: String?
@@ -273,6 +294,9 @@ struct KiteSettingsSnapshot: Equatable {
     var defaultColumnRule: StoredColumnViewRule
     var columnRules: [String: StoredColumnViewRule]
     var autoUpdate: Bool
+    var updateChannel: String
+    var downloadRoute: String
+    var updateLastCheckedAtUnixMs: UInt64
 
     static let fallback = KiteSettingsSnapshot(
         revision: "rev_default",
@@ -291,7 +315,10 @@ struct KiteSettingsSnapshot: Equatable {
         protectedPatterns: [:],
         defaultColumnRule: .default,
         columnRules: [:],
-        autoUpdate: true
+        autoUpdate: true,
+        updateChannel: "auto",
+        downloadRoute: "",
+        updateLastCheckedAtUnixMs: 0
     )
 
     init(
@@ -311,7 +338,10 @@ struct KiteSettingsSnapshot: Equatable {
         protectedPatterns: [String: Set<String>],
         defaultColumnRule: StoredColumnViewRule,
         columnRules: [String: StoredColumnViewRule],
-        autoUpdate: Bool
+        autoUpdate: Bool,
+        updateChannel: String = "auto",
+        downloadRoute: String = "",
+        updateLastCheckedAtUnixMs: UInt64 = 0
     ) {
         self.revision = revision
         self.restoreSession = restoreSession
@@ -330,6 +360,9 @@ struct KiteSettingsSnapshot: Equatable {
         self.defaultColumnRule = defaultColumnRule
         self.columnRules = columnRules
         self.autoUpdate = autoUpdate
+        self.updateChannel = updateChannel
+        self.downloadRoute = downloadRoute
+        self.updateLastCheckedAtUnixMs = updateLastCheckedAtUnixMs
     }
 
     init?(data: [String: Any]) {
@@ -364,6 +397,9 @@ struct KiteSettingsSnapshot: Equatable {
         }
         columnRules = decodedRules
         autoUpdate = kiteBool(updates, "auto_update", fallback: true)
+        updateChannel = kiteString(updates, "channel", fallback: "auto")
+        downloadRoute = kiteString(updates, "download_route", fallback: "")
+        updateLastCheckedAtUnixMs = kiteUInt64(updates, "last_checked_at_unix_ms")
     }
 
     var patch: [String: Any] {
@@ -389,7 +425,12 @@ struct KiteSettingsSnapshot: Equatable {
                 "default_rule": Self.encodeRule(defaultColumnRule),
                 "rules": columnRules.mapValues(Self.encodeRule),
             ],
-            "updates": ["auto_update": autoUpdate],
+            "updates": [
+                "auto_update": autoUpdate,
+                "channel": updateChannel,
+                "download_route": downloadRoute,
+                "last_checked_at_unix_ms": updateLastCheckedAtUnixMs,
+            ],
         ]
     }
 
@@ -2133,13 +2174,16 @@ final class KiteCapabilityClient: @unchecked Sendable {
     }
 
     func updaterCheck(
+        channel: String = "auto",
+        downloadRoute: String = "",
         target: String = "auto",
         includeReleaseNotes: Bool = true
     ) throws -> KiteUpdaterCheck {
         do {
             let result = try invoke("updater_check", arguments: [
                 "schema_version": 1,
-                "channel": "auto",
+                "channel": channel,
+                "download_route": downloadRoute,
                 "target": target,
                 "timeout_ms": 30_000,
                 "include_release_notes": includeReleaseNotes,
@@ -2160,6 +2204,8 @@ final class KiteCapabilityClient: @unchecked Sendable {
                 releaseNotes: kiteString(latest, "release_notes", fallback: ""),
                 updateAvailable: kiteBool(result.object, "update_available", fallback: false),
                 reason: kiteString(result.object, "reason", fallback: ""),
+                source: kiteString(result.object, "source", fallback: ""),
+                routeUsed: KiteUpdaterRouteStatus(value: result.object["route_used"]),
                 artifact: artifact,
                 installSupported: kiteBool(support, "supported", fallback: false),
                 installTargetPath: support["target_path"] as? String
@@ -2171,6 +2217,7 @@ final class KiteCapabilityClient: @unchecked Sendable {
 
     func updaterDownload(
         artifact: KiteUpdaterArtifact,
+        downloadRoute: String = "",
         resumePolicy: String = "auto",
         idempotencyKey: String? = nil
     ) throws -> KiteOperationSnapshot {
@@ -2178,6 +2225,7 @@ final class KiteCapabilityClient: @unchecked Sendable {
             let result = try invoke("updater_download", arguments: [
                 "schema_version": 1,
                 "artifact": artifact.jsonObject,
+                "download_route": downloadRoute,
                 "resume_policy": resumePolicy,
                 "wait_ms": 0,
             ], mutating: true, idempotencyKey: idempotencyKey, timeoutMs: 35_000)

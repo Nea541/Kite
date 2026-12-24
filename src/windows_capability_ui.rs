@@ -2723,6 +2723,14 @@ pub fn agent_reconfirm_file_change(
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdaterRouteUi {
+    pub kind: String,
+    pub host: String,
+    pub fell_back: bool,
+    pub fallback_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdaterCheckUi {
     pub current_version: String,
     pub latest_version: String,
@@ -2730,6 +2738,8 @@ pub struct UpdaterCheckUi {
     pub release_notes: String,
     pub update_available: bool,
     pub reason: String,
+    pub source: String,
+    pub route_used: Option<UpdaterRouteUi>,
     pub artifact: Option<Value>,
     pub install_supported: bool,
     pub install_target_path: Option<PathBuf>,
@@ -2750,6 +2760,7 @@ pub struct UpdaterOperationUi {
     pub recovery: Option<String>,
     pub helper_log_path: Option<PathBuf>,
     pub install_journal_path: Option<PathBuf>,
+    pub route_used: Option<UpdaterRouteUi>,
 }
 
 impl UpdaterOperationUi {
@@ -2772,10 +2783,14 @@ impl UpdaterOperationUi {
     }
 }
 
-pub fn check_for_update() -> Result<UpdaterCheckUi, UiCapabilityError> {
+pub fn check_for_update(
+    channel: &str,
+    download_route: &str,
+) -> Result<UpdaterCheckUi, UiCapabilityError> {
     let data = invoke_read_value(CoreRequest::UpdaterCheck {
         schema_version: Some(1),
-        channel: Some("auto".into()),
+        channel: Some(channel.to_string()),
+        download_route: Some(download_route.to_string()),
         target: Some("auto".into()),
         timeout_ms: Some(30_000),
         include_release_notes: Some(true),
@@ -2793,6 +2808,8 @@ pub fn check_for_update() -> Result<UpdaterCheckUi, UiCapabilityError> {
             .and_then(Value::as_bool)
             .unwrap_or(false),
         reason: json_string(&data, "reason").unwrap_or_default(),
+        source: json_string(&data, "source").unwrap_or_default(),
+        route_used: parse_updater_route(data.get("route_used")),
         artifact: data
             .get("artifact")
             .cloned()
@@ -2805,11 +2822,15 @@ pub fn check_for_update() -> Result<UpdaterCheckUi, UiCapabilityError> {
     })
 }
 
-pub fn start_updater_download(artifact: Value) -> Result<UpdaterOperationUi, UiCapabilityError> {
+pub fn start_updater_download(
+    artifact: Value,
+    download_route: &str,
+) -> Result<UpdaterOperationUi, UiCapabilityError> {
     let result = invoke_write_value(
         CoreRequest::UpdaterDownload {
             schema_version: Some(1),
             artifact,
+            download_route: Some(download_route.to_string()),
             resume_policy: Some("auto".into()),
             wait_ms: Some(0),
             operation_timeout_ms: None,
@@ -2921,6 +2942,21 @@ fn parse_updater_operation(data: &Value) -> Result<UpdaterOperationUi, UiCapabil
         recovery: json_string(recovery, "guidance"),
         helper_log_path: json_string(partial, "helper_log_path").map(PathBuf::from),
         install_journal_path: json_string(partial, "install_journal_path").map(PathBuf::from),
+        route_used: parse_updater_route(result.get("route_used")),
+    })
+}
+
+fn parse_updater_route(value: Option<&Value>) -> Option<UpdaterRouteUi> {
+    let value = value.filter(|value| value.is_object());
+    let value = value?;
+    Some(UpdaterRouteUi {
+        kind: json_string(value, "kind")?,
+        host: json_string(value, "host")?,
+        fell_back: value
+            .get("fell_back")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        fallback_reason: json_string(value, "fallback_reason"),
     })
 }
 
@@ -2949,6 +2985,9 @@ pub struct UiPreferences {
     pub git_protected_patterns: BTreeMap<String, BTreeSet<String>>,
     pub tool_policy: ToolPolicy,
     pub updates_auto_update: bool,
+    pub updates_channel: String,
+    pub updates_download_route: String,
+    pub updates_last_checked_at_unix_ms: u64,
     pub warnings: Vec<String>,
 }
 impl Default for UiPreferences {
@@ -2973,6 +3012,9 @@ impl Default for UiPreferences {
             git_protected_patterns: BTreeMap::new(),
             tool_policy: ToolPolicy::default(),
             updates_auto_update: true,
+            updates_channel: "auto".to_string(),
+            updates_download_route: String::new(),
+            updates_last_checked_at_unix_ms: 0,
             warnings: Vec::new(),
         }
     }
@@ -2995,7 +3037,7 @@ impl UiPreferences {
             "columns": { "default_rule": self.default_column_rule, "rules": self.column_rules },
             "git": { "auto_fetch": self.git_auto_fetch, "auto_fetch_minutes": self.git_auto_fetch_minutes, "branch_favorites": self.git_branch_favorites, "protected_patterns": self.git_protected_patterns },
             "tools": { "pinned": self.tool_policy.pinned_tool_ids, "hidden": self.tool_policy.hidden_tool_ids, "order": self.tool_policy.user_order, "recent": self.tool_policy.recent_tool_ids, "recent_applications": self.open_with_recent_application_ids },
-            "updates": { "auto_update": self.updates_auto_update },
+            "updates": { "auto_update": self.updates_auto_update, "channel": self.updates_channel, "download_route": self.updates_download_route, "last_checked_at_unix_ms": self.updates_last_checked_at_unix_ms },
         })
     }
 }
@@ -3098,11 +3140,25 @@ struct ToolsWire {
 struct UpdatesWire {
     #[serde(default = "default_true")]
     auto_update: bool,
+    #[serde(default = "default_update_channel")]
+    channel: String,
+    #[serde(default)]
+    download_route: String,
+    #[serde(default)]
+    last_checked_at_unix_ms: u64,
 }
 impl Default for UpdatesWire {
     fn default() -> Self {
-        Self { auto_update: true }
+        Self {
+            auto_update: true,
+            channel: default_update_channel(),
+            download_route: String::new(),
+            last_checked_at_unix_ms: 0,
+        }
     }
+}
+fn default_update_channel() -> String {
+    "auto".to_string()
 }
 fn default_true() -> bool {
     true
@@ -3153,15 +3209,21 @@ fn preferences_from_value(data: &Value) -> Result<UiPreferences, String> {
             recent_tool_ids: wire.tools.recent,
         },
         updates_auto_update: wire.updates.auto_update,
+        updates_channel: wire.updates.channel,
+        updates_download_route: wire.updates.download_route,
+        updates_last_checked_at_unix_ms: wire.updates.last_checked_at_unix_ms,
         warnings,
     })
 }
-pub fn load_ui_preferences() -> UiPreferences {
+pub fn try_load_ui_preferences() -> Result<UiPreferences, String> {
     read(CoreRequest::SettingsGet {
         include_defaults: Some(true),
     })
     .and_then(|data| preferences_from_value(&data))
-    .unwrap_or_default()
+}
+
+pub fn load_ui_preferences() -> UiPreferences {
+    try_load_ui_preferences().unwrap_or_default()
 }
 pub fn save_ui_preferences(preferences: &mut UiPreferences) -> Result<(), String> {
     let result = write(CoreRequest::SettingsUpdate {
@@ -5930,6 +5992,8 @@ mod tests {
         assert_eq!(value["layout"]["sidebar_visible"], true);
         assert_eq!(value["appearance"], "system");
         assert_eq!(value["updates"]["auto_update"], true);
+        assert_eq!(value["updates"]["channel"], "auto");
+        assert_eq!(value["updates"]["download_route"], "");
     }
 
     #[test]
@@ -5937,11 +6001,22 @@ mod tests {
         let preferences = preferences_from_value(&json!({
             "settings": {
                 "revision": "rev_updates",
-                "updates": { "auto_update": false }
+                "updates": {
+                    "auto_update": false,
+                    "channel": "preview",
+                    "download_route": "https://mirror.example.com/",
+                    "last_checked_at_unix_ms": 42
+                }
             }
         }))
         .expect("parse update preferences");
         assert!(!preferences.updates_auto_update);
+        assert_eq!(preferences.updates_channel, "preview");
+        assert_eq!(
+            preferences.updates_download_route,
+            "https://mirror.example.com/"
+        );
+        assert_eq!(preferences.updates_last_checked_at_unix_ms, 42);
         assert_eq!(
             preferences.settings_value()["updates"]["auto_update"],
             false

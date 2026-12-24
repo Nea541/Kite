@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use crate::app::KiteApp;
 use crate::update_center::{self, SettingsUpdateState, UpdateDownloadProgress};
+use crate::update_route::validate_update_route;
 use crate::windows_capability_ui::{
     self as ui_preferences, AgentCapabilities, AgentConnectionResult, AgentConnectionStatus,
     AgentDiagnostics, AgentEnvironmentVariable, AgentProfile, AgentProfileSnapshot, AgentTransport,
@@ -10,8 +11,8 @@ use crate::windows_capability_ui::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonGroup, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -576,8 +577,10 @@ pub(crate) struct SettingsWindow {
     agent_tests: BTreeMap<String, AgentConnectionResult>,
     agent_testing_id: Option<String>,
     _agent_test_task: Task<()>,
+    update_route_input: Entity<InputState>,
     allow_close: bool,
     _update_subscription: Subscription,
+    _update_route_subscription: Subscription,
 }
 
 impl SettingsWindow {
@@ -611,6 +614,29 @@ impl SettingsWindow {
                 this.status = this.update_state.status.clone();
                 cx.notify();
             });
+        let update_route_input =
+            text_input(window, cx, "https://mirror.example.com/ 或 127.0.0.1:7890");
+        set_input_value(
+            &update_route_input,
+            &preferences.updates_download_route,
+            window,
+            cx,
+        );
+        let update_route_subscription = cx.subscribe_in(
+            &update_route_input,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    let value = this.update_route_input.read(cx).value().trim().to_string();
+                    if this.preferences.updates_download_route != value {
+                        this.preferences.updates_download_route = value;
+                        this.save_preferences(window, cx);
+                    }
+                }
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        );
         let this = Self {
             main_app,
             page: initial_page,
@@ -631,14 +657,24 @@ impl SettingsWindow {
             agent_tests: BTreeMap::new(),
             agent_testing_id: None,
             _agent_test_task: Task::ready(()),
+            update_route_input,
             allow_close: false,
             _update_subscription: update_subscription,
+            _update_route_subscription: update_route_subscription,
         };
         this.install_close_guard(window, cx);
         this
     }
 
     fn save_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Background update checks persist their timestamp through Core. Keep
+        // this window's revision and that timestamp current before saving so a
+        // settings edit never fails or moves the last-check time backwards.
+        if let Ok(latest) = ui_preferences::try_load_ui_preferences() {
+            self.preferences.revision = latest.revision;
+            self.preferences.updates_last_checked_at_unix_ms =
+                latest.updates_last_checked_at_unix_ms;
+        }
         let saved = match ui_preferences::save_ui_preferences(&mut self.preferences) {
             Ok(()) => {
                 self.status = Some("设置已保存".into());
@@ -3149,6 +3185,54 @@ impl SettingsWindow {
                 this.save_preferences(window, cx);
             }))
             .into_any_element();
+        let selected_channel = self.preferences.updates_channel.as_str();
+        let channel_choice = ButtonGroup::new("updates-channel")
+            .small()
+            .compact()
+            .outline()
+            .child(
+                Button::new("updates-channel-auto")
+                    .label("跟随当前")
+                    .selected(selected_channel == "auto"),
+            )
+            .child(
+                Button::new("updates-channel-stable")
+                    .label("稳定版")
+                    .selected(selected_channel == "stable"),
+            )
+            .child(
+                Button::new("updates-channel-preview")
+                    .label("预览版")
+                    .selected(selected_channel == "preview"),
+            )
+            .on_click(cx.listener(|this, clicks: &Vec<usize>, window, cx| {
+                let channel = match clicks.first().copied() {
+                    Some(0) => "auto",
+                    Some(1) => "stable",
+                    Some(2) => "preview",
+                    _ => return,
+                };
+                if this.preferences.updates_channel != channel {
+                    this.preferences.updates_channel = channel.to_string();
+                    this.save_preferences(window, cx);
+                }
+            }))
+            .into_any_element();
+        let route_value = self.update_route_input.read(cx).value().to_string();
+        let route_notice = validate_update_route(&route_value)
+            .err()
+            .map(|error| (format!("下载路线无效：{error}").into(), true))
+            .or_else(|| {
+                self.update_state
+                    .route_message
+                    .clone()
+                    .map(|message| (message, self.update_state.route_is_warning))
+            });
+        let route_input = Input::new(&self.update_route_input)
+            .aria_label("更新下载路线")
+            .cleanable(true)
+            .w(px(320.))
+            .into_any_element();
         let check = Button::new("check-updates")
             .small()
             .outline()
@@ -3180,6 +3264,22 @@ impl SettingsWindow {
                 "自动更新",
                 Some("启动后及每小时检查当前发布通道，自动下载并校验新版本；下载完成后在退出或空闲时自动安装，也可随时点击安装并重启。关闭后仅在手动检查时访问更新服务。"),
                 auto_update,
+                cx,
+            ),
+            self.separator(cx),
+            self.row(
+                "updates-channel",
+                "更新通道",
+                Some("跟随当前构建会沿用稳定版或预览版；也可手动固定要检查的发布通道。"),
+                channel_choice,
+                cx,
+            ),
+            self.separator(cx),
+            self.row(
+                "updates-download-route",
+                "下载路线",
+                Some("可选；仅用于检查与下载更新。HTTPS 镜像会拼接 GitHub 地址，host:port 作为 HTTP 代理；留空直连 GitHub。"),
+                route_input,
                 cx,
             ),
             self.separator(cx),
@@ -3269,7 +3369,16 @@ impl SettingsWindow {
             && let Some(status) = self.update_state.status.clone()
         {
             rows.push(self.separator(cx));
-            rows.push(self.update_status_row(status, self.update_state.status_is_error, cx));
+            rows.push(self.update_status_row(
+                "updates-status",
+                status,
+                self.update_state.status_is_error,
+                cx,
+            ));
+        }
+        if let Some((message, is_warning)) = route_notice {
+            rows.push(self.separator(cx));
+            rows.push(self.update_status_row("updates-route-status", message, is_warning, cx));
         }
         rows.push(self.separator(cx));
         rows.push(self.row(
@@ -3415,14 +3524,20 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    fn update_status_row(&self, status: SharedString, is_error: bool, cx: &App) -> AnyElement {
+    fn update_status_row(
+        &self,
+        id: &'static str,
+        status: SharedString,
+        is_error: bool,
+        cx: &App,
+    ) -> AnyElement {
         let color = if is_error {
             cx.theme().danger
         } else {
             cx.theme().muted_foreground
         };
         h_flex()
-            .id("updates-status")
+            .id(id)
             .w_full()
             .gap_3()
             .items_start()

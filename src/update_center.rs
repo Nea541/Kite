@@ -14,17 +14,25 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::*;
 use serde_json::Value;
 
+use crate::update_route::validate_update_route;
 use crate::windows_capability_ui::{
-    self, UiCapabilityError, UpdaterCheckUi, UpdaterOperationUi, update_notes,
+    self, UiCapabilityError, UpdaterCheckUi, UpdaterOperationUi, UpdaterRouteUi, update_notes,
 };
 
 const AUTO_CHECK_STARTUP_DELAY: Duration = Duration::from_secs(15);
 const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const AUTO_CHECK_MIN_INTERVAL_MS: u64 = 50 * 60 * 1000;
+const AUTO_DOWNLOAD_MAX_TRIES: u32 = 4;
+const AUTO_DOWNLOAD_RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(60),
+    Duration::from_secs(10 * 60),
+    Duration::from_secs(60 * 60),
+];
 const AUTO_INSTALL_IDLE_DELAY: Duration = Duration::from_secs(60);
 const PROGRESS_POLL_INTERVAL: Duration = Duration::from_millis(150);
 const OPERATION_STATUS_WAIT_MS: u64 = 1_000;
@@ -92,6 +100,14 @@ enum UpdatePhase {
 pub(crate) struct UpdateCenterState {
     phase: UpdatePhase,
     auto_update: bool,
+    channel: String,
+    download_route: String,
+    last_checked_at_unix_ms: u64,
+    last_route_used: Option<UpdaterRouteUi>,
+    check_generation: u64,
+    metered: bool,
+    background_download_failures: u32,
+    background_download_generation: u64,
     scheduled: bool,
     attempt: u64,
 }
@@ -101,6 +117,14 @@ impl Default for UpdateCenterState {
         Self {
             phase: UpdatePhase::Idle,
             auto_update: true,
+            channel: "auto".to_string(),
+            download_route: String::new(),
+            last_checked_at_unix_ms: 0,
+            last_route_used: None,
+            check_generation: 0,
+            metered: false,
+            background_download_failures: 0,
+            background_download_generation: 0,
             scheduled: false,
             attempt: 0,
         }
@@ -127,6 +151,8 @@ pub(crate) struct SettingsUpdateState {
     pub download_progress: Option<UpdateDownloadProgress>,
     pub operation_id: Option<SharedString>,
     pub update_ready: bool,
+    pub route_message: Option<SharedString>,
+    pub route_is_warning: bool,
 }
 
 fn state(cx: &App) -> UpdateCenterState {
@@ -187,6 +213,14 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(UpdateCenterState {
         phase: UpdatePhase::Idle,
         auto_update: preferences.updates_auto_update,
+        channel: normalized_update_channel(&preferences.updates_channel),
+        download_route: preferences.updates_download_route.trim().to_string(),
+        last_checked_at_unix_ms: preferences.updates_last_checked_at_unix_ms,
+        last_route_used: None,
+        check_generation: 0,
+        metered: false,
+        background_download_failures: 0,
+        background_download_generation: 0,
         scheduled: true,
         attempt: 0,
     });
@@ -213,7 +247,7 @@ pub(crate) fn init(cx: &mut App) {
             .await;
         loop {
             cx.update(|cx| {
-                if auto_update_enabled(cx) {
+                if auto_update_enabled(cx) && automatic_check_due(&state(cx)) {
                     check(cx, false);
                 }
             });
@@ -223,13 +257,40 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-pub(crate) fn set_auto_update_enabled(cx: &mut App, enabled: bool) {
+pub(crate) fn set_update_preferences(
+    cx: &mut App,
+    enabled: bool,
+    channel: &str,
+    download_route: &str,
+) {
     let was_enabled = auto_update_enabled(cx);
-    let mut next = state(cx);
+    let current = state(cx);
+    let channel = normalized_update_channel(channel);
+    let download_route = download_route.trim().to_string();
+    let channel_changed = current.channel != channel;
+    let route_changed = current.download_route != download_route;
+    let recheck_requested = channel_changed || route_changed;
+    let scheduled = current.scheduled;
+    let mut next = current;
     next.auto_update = enabled;
-    let scheduled = next.scheduled;
+    next.channel = channel;
+    next.download_route = download_route;
+    if recheck_requested {
+        next.check_generation = next.check_generation.wrapping_add(1);
+        next.background_download_failures = 0;
+        next.background_download_generation = next.background_download_generation.wrapping_add(1);
+    }
+    if route_changed {
+        next.last_route_used = None;
+        next.metered = false;
+    }
+    if !enabled {
+        next.background_download_failures = 0;
+        next.background_download_generation = next.background_download_generation.wrapping_add(1);
+    }
     set_state(cx, next);
-    if enabled && !was_enabled && scheduled && auto_update_runtime_allowed() {
+    if enabled && (!was_enabled || recheck_requested) && scheduled && auto_update_runtime_allowed()
+    {
         check(cx, false);
     }
     if enabled && matches!(state(cx).phase, UpdatePhase::Ready(_)) {
@@ -237,8 +298,103 @@ pub(crate) fn set_auto_update_enabled(cx: &mut App, enabled: bool) {
     }
 }
 
-fn should_auto_download(update: &UpdaterCheckUi, auto_update: bool) -> bool {
-    auto_update && update.update_available && update.install_supported && update.artifact.is_some()
+fn normalized_update_channel(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "stable" => "stable".to_string(),
+        "preview" => "preview".to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
+fn unix_ms_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as u64)
+}
+
+fn automatic_check_due(current: &UpdateCenterState) -> bool {
+    let now = unix_ms_now();
+    let last = current.last_checked_at_unix_ms;
+    last == 0 || now < last || now.saturating_sub(last) >= AUTO_CHECK_MIN_INTERVAL_MS
+}
+
+#[cfg(target_os = "windows")]
+fn connection_is_metered() -> bool {
+    use windows::Networking::Connectivity::{NetworkCostType, NetworkInformation};
+    let Ok(cost) = NetworkInformation::GetInternetConnectionProfile()
+        .and_then(|profile| profile.GetConnectionCost())
+    else {
+        return false;
+    };
+    matches!(
+        cost.NetworkCostType(),
+        Ok(NetworkCostType::Fixed | NetworkCostType::Variable)
+    ) || cost.Roaming().unwrap_or(false)
+        || cost.OverDataLimit().unwrap_or(false)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn connection_is_metered() -> bool {
+    false
+}
+
+fn should_auto_download(update: &UpdaterCheckUi, auto_update: bool, metered: bool) -> bool {
+    auto_update
+        && !metered
+        && update.update_available
+        && update.install_supported
+        && update.artifact.is_some()
+}
+
+fn auto_download_retry_delay(failed_attempts: u32) -> Option<Duration> {
+    if failed_attempts == 0 || failed_attempts >= AUTO_DOWNLOAD_MAX_TRIES {
+        return None;
+    }
+    AUTO_DOWNLOAD_RETRY_DELAYS
+        .get(failed_attempts.saturating_sub(1) as usize)
+        .copied()
+}
+
+fn format_retry_delay(delay: Duration) -> String {
+    let seconds = delay.as_secs();
+    if seconds >= 60 * 60 {
+        format!("{} 小时", seconds / (60 * 60))
+    } else if seconds >= 60 {
+        format!("{} 分钟", seconds / 60)
+    } else {
+        format!("{seconds} 秒")
+    }
+}
+
+fn route_status_message(
+    download_route: &str,
+    route_used: Option<&UpdaterRouteUi>,
+) -> (Option<SharedString>, bool) {
+    if let Some(route) = route_used {
+        if route.fell_back {
+            let reason = route.fallback_reason.as_deref().unwrap_or("路线不可用");
+            return (
+                Some(
+                    format!(
+                        "下载路线 {} 不可用，已自动回退到 GitHub 直连：{reason}",
+                        route.host
+                    )
+                    .into(),
+                ),
+                true,
+            );
+        }
+        return (
+            Some(format!("上次更新通过 {} 完成", route.host).into()),
+            false,
+        );
+    }
+    if !download_route.trim().is_empty()
+        && let Err(error) = validate_update_route(download_route)
+    {
+        return (Some(format!("下载路线无效：{error}").into()), true);
+    }
+    (None, false)
 }
 
 /// Check GitHub Releases without blocking the UI. Manual checks report all
@@ -257,21 +413,55 @@ pub(crate) fn check(cx: &mut App, manual: bool) {
     ) {
         return;
     }
-    set_phase(cx, UpdatePhase::Checking { manual });
+    let channel = current.channel.clone();
+    let download_route = current.download_route.clone();
+    let generation = current.check_generation.wrapping_add(1);
+    let mut checking = current;
+    checking.check_generation = generation;
+    checking.phase = UpdatePhase::Checking { manual };
+    set_state(cx, checking);
     cx.spawn(async move |cx| {
         let result = cx
-            .background_spawn(async { windows_capability_ui::check_for_update() })
+            .background_spawn(async move {
+                windows_capability_ui::check_for_update(&channel, &download_route)
+            })
             .await;
-        cx.update(|cx| finish_check(cx, manual, result));
+        cx.update(|cx| finish_check(cx, manual, generation, result));
     })
     .detach();
 }
 
-fn finish_check(cx: &mut App, manual: bool, result: Result<UpdaterCheckUi, UiCapabilityError>) {
+fn finish_check(
+    cx: &mut App,
+    manual: bool,
+    generation: u64,
+    result: Result<UpdaterCheckUi, UiCapabilityError>,
+) {
+    let running = state(cx);
+    if running.check_generation != generation {
+        if matches!(running.phase, UpdatePhase::Checking { .. }) {
+            let mut next = running;
+            next.phase = UpdatePhase::Idle;
+            set_state(cx, next);
+            if manual || auto_update_enabled(cx) {
+                check(cx, manual);
+            }
+        }
+        return;
+    }
+    let checked_at = unix_ms_now();
+    let _ = windows_capability_ui::update_ui_preferences(|preferences| {
+        preferences.updates_last_checked_at_unix_ms = checked_at;
+    });
+    let mut current = state(cx);
+    current.last_checked_at_unix_ms = checked_at;
     match result {
         Ok(update) => {
+            current.last_route_used = update.route_used.clone();
             if update.update_available {
-                let auto_download = should_auto_download(&update, auto_update_enabled(cx));
+                let auto_update = auto_update_enabled(cx);
+                let metered = connection_is_metered();
+                let auto_download = should_auto_download(&update, auto_update, metered);
                 let notes = update_notes::parse_release_notes(&update.release_notes);
                 let details = UpdateDetails {
                     info: update,
@@ -279,29 +469,30 @@ fn finish_check(cx: &mut App, manual: bool, result: Result<UpdaterCheckUi, UiCap
                     artifact_path: None,
                     verified: false,
                 };
-                set_phase(cx, UpdatePhase::Available(details));
+                current.metered = auto_update && metered;
+                current.background_download_failures = 0;
+                current.phase = UpdatePhase::Available(details);
+                set_state(cx, current);
                 if auto_download {
-                    start_download(cx, false);
+                    start_download_attempt(cx, false);
                 }
             } else {
-                set_phase(
-                    cx,
-                    UpdatePhase::UpToDate {
-                        current_version: update.current_version,
-                        manual,
-                    },
-                );
+                current.metered = false;
+                current.phase = UpdatePhase::UpToDate {
+                    current_version: update.current_version,
+                    manual,
+                };
+                set_state(cx, current);
             }
         }
         Err(error) => {
-            set_phase(
-                cx,
-                UpdatePhase::Failed {
-                    message: error.to_string(),
-                    details: None,
-                    manual,
-                },
-            );
+            current.metered = false;
+            current.phase = UpdatePhase::Failed {
+                message: error.to_string(),
+                details: None,
+                manual,
+            };
+            set_state(cx, current);
         }
     }
 }
@@ -309,8 +500,20 @@ fn finish_check(cx: &mut App, manual: bool, result: Result<UpdaterCheckUi, UiCap
 /// Start a background download + SHA-256 verification for the available update.
 /// `manual` only controls whether an operation failure is surfaced outside Settings.
 pub(crate) fn start_download(cx: &mut App, manual: bool) {
+    if manual {
+        let mut current = state(cx);
+        current.background_download_failures = 0;
+        current.background_download_generation =
+            current.background_download_generation.wrapping_add(1);
+        current.metered = false;
+        set_state(cx, current);
+    }
+    start_download_attempt(cx, manual);
+}
+
+fn start_download_attempt(cx: &mut App, manual: bool) {
     let current = state(cx);
-    let details = match current.phase {
+    let details = match current.phase.clone() {
         UpdatePhase::Available(details) => details,
         UpdatePhase::Failed {
             details: Some(details),
@@ -350,6 +553,7 @@ pub(crate) fn start_download(cx: &mut App, manual: bool) {
     let mut current = state(cx);
     let attempt = current.attempt.wrapping_add(1).max(1);
     current.attempt = attempt;
+    let download_route = current.download_route.clone();
     current.phase = UpdatePhase::Downloading {
         update: details.clone(),
         progress: UpdateDownloadProgress {
@@ -398,11 +602,13 @@ pub(crate) fn start_download(cx: &mut App, manual: bool) {
 
         let operation_slot = current_operation.clone();
         let result = cx
-            .background_spawn(async move { run_updater_prepare(artifact, operation_slot) })
+            .background_spawn(async move {
+                run_updater_prepare(artifact, download_route, operation_slot)
+            })
             .await;
         finished.store(true, Ordering::Relaxed);
         let _ = progress_task.await;
-        cx.update(|cx| finish_download(cx, &version, attempt, details, result));
+        cx.update(|cx| finish_download(cx, &version, attempt, result));
     })
     .detach();
 }
@@ -430,6 +636,9 @@ fn apply_download_progress(
     if !operation.operation_id.is_empty() {
         *operation_id = Some(operation.operation_id.clone());
     }
+    if operation.route_used.is_some() {
+        update.info.route_used = operation.route_used.clone();
+    }
     if operation.total_bytes > 0 {
         let fraction = operation.fraction().unwrap_or(0.0);
         progress.total_bytes = operation.total_bytes;
@@ -443,8 +652,7 @@ fn finish_download(
     cx: &mut App,
     version: &str,
     attempt: u64,
-    details: UpdateDetails,
-    result: Result<PathBuf, String>,
+    result: Result<PreparedDownload, String>,
 ) {
     let mut current = state(cx);
     let UpdatePhase::Downloading {
@@ -460,18 +668,62 @@ fn finish_download(
         return;
     }
     let manual = *manual;
+    let mut details = update.clone();
     match result {
-        Ok(artifact_path) => {
-            let mut details = details;
-            details.artifact_path = Some(artifact_path);
+        Ok(prepared) => {
+            details.artifact_path = Some(prepared.artifact_path);
+            if let Some(route) = prepared.route_used {
+                details.info.route_used = Some(route.clone());
+                current.last_route_used = Some(route);
+            }
             details.verified = true;
+            current.background_download_failures = 0;
+            current.background_download_generation =
+                current.background_download_generation.wrapping_add(1);
+            current.metered = false;
             current.phase = UpdatePhase::Ready(details);
         }
         Err(message) => {
+            if !manual && auto_update_enabled(cx) {
+                let failures = current.background_download_failures.saturating_add(1);
+                current.background_download_failures = failures;
+                if let Some(delay) = auto_download_retry_delay(failures) {
+                    current.background_download_generation =
+                        current.background_download_generation.wrapping_add(1);
+                    let generation = current.background_download_generation;
+                    current.phase = UpdatePhase::Failed {
+                        message: format!(
+                            "Kite 更新下载失败，将在 {} 后自动重试（{failures}/{AUTO_DOWNLOAD_MAX_TRIES}）：{message}",
+                            format_retry_delay(delay)
+                        ),
+                        details: Some(details),
+                        manual: false,
+                    };
+                    set_state(cx, current);
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(delay).await;
+                        cx.update(|cx| {
+                            let current = state(cx);
+                            if current.background_download_generation == generation
+                                && auto_update_enabled(cx)
+                                && matches!(
+                                    current.phase,
+                                    UpdatePhase::Failed { manual: false, .. }
+                                )
+                            {
+                                start_download_attempt(cx, false);
+                            }
+                        });
+                    })
+                    .detach();
+                    return;
+                }
+            }
+            current.background_download_failures = 0;
             current.phase = UpdatePhase::Failed {
                 message,
                 details: Some(details),
-                manual,
+                manual: true,
             };
         }
     }
@@ -497,6 +749,11 @@ pub(crate) fn cancel(cx: &mut App) {
         return;
     };
     set_phase(cx, UpdatePhase::Available(update.clone()));
+    let mut updated = state(cx);
+    updated.background_download_failures = 0;
+    updated.background_download_generation = updated.background_download_generation.wrapping_add(1);
+    updated.metered = false;
+    set_state(cx, updated);
     if let Some(operation_id) = operation_id {
         cx.spawn(async move |cx| {
             let result = cx
@@ -762,14 +1019,11 @@ fn is_valid_release_url(url: &str) -> bool {
 }
 
 pub(crate) fn settings_update_state(cx: &App) -> SettingsUpdateState {
-    let current = state(cx);
-    project_settings_state(
-        &current.phase,
-        auto_update_runtime_allowed() && current.auto_update,
-    )
+    project_settings_state(&state(cx))
 }
 
-fn project_settings_state(phase: &UpdatePhase, auto_update: bool) -> SettingsUpdateState {
+fn project_settings_state(current: &UpdateCenterState) -> SettingsUpdateState {
+    let auto_update = auto_update_runtime_allowed() && current.auto_update;
     let mut state = SettingsUpdateState::default();
     let fill_details = |state: &mut SettingsUpdateState, details: &UpdateDetails, ready: bool| {
         state.available_version = Some(details.info.latest_version.clone().into());
@@ -777,7 +1031,7 @@ fn project_settings_state(phase: &UpdatePhase, auto_update: bool) -> SettingsUpd
         state.notes = update_notes_preview(&details.notes);
         state.update_ready = ready;
     };
-    match phase {
+    match &current.phase {
         UpdatePhase::Idle => {}
         UpdatePhase::Checking { .. } => {
             state.in_progress = true;
@@ -791,10 +1045,17 @@ fn project_settings_state(phase: &UpdatePhase, auto_update: bool) -> SettingsUpd
         UpdatePhase::Available(details) => {
             fill_details(&mut state, details, false);
             state.status = Some(
-                format!(
-                    "发现 Kite {} 新版本，可下载更新",
-                    details.info.latest_version
-                )
+                if auto_update && current.metered {
+                    format!(
+                        "发现 Kite {} 新版本；当前网络按流量计费，已暂停自动下载。可手动下载，或连接非计费网络后等待自动检查。",
+                        details.info.latest_version
+                    )
+                } else {
+                    format!(
+                        "发现 Kite {} 新版本，可下载更新",
+                        details.info.latest_version
+                    )
+                }
                 .into(),
             );
         }
@@ -840,7 +1101,9 @@ fn project_settings_state(phase: &UpdatePhase, auto_update: bool) -> SettingsUpd
             state.status = Some(format!("正在安装 Kite {}…", update.info.latest_version).into());
         }
         UpdatePhase::Failed {
-            message, details, ..
+            message,
+            details,
+            manual: _,
         } => {
             state.status = Some(message.clone().into());
             state.status_is_error = true;
@@ -850,6 +1113,10 @@ fn project_settings_state(phase: &UpdatePhase, auto_update: bool) -> SettingsUpd
             }
         }
     }
+    let (route_message, route_is_warning) =
+        route_status_message(&current.download_route, current.last_route_used.as_ref());
+    state.route_message = route_message;
+    state.route_is_warning = route_is_warning;
     state
 }
 
@@ -863,13 +1130,22 @@ pub(crate) fn download_progress(cx: &App) -> Option<UpdateDownloadProgress> {
 }
 
 pub(crate) fn footer_status(cx: &App) -> Option<(SharedString, bool)> {
-    let quiet_download = auto_update_runtime_allowed() && state(cx).auto_update;
+    let current = state(cx);
+    let quiet_download = auto_update_runtime_allowed() && current.auto_update && !current.metered;
     match state(cx).phase {
         UpdatePhase::Checking { manual: true } => Some(("正在检查 Kite 更新…".into(), false)),
         UpdatePhase::UpToDate {
             current_version,
             manual: true,
         } => Some((format!("Kite {current_version} 已是最新版本").into(), false)),
+        UpdatePhase::Available(details) if current.metered => Some((
+            format!(
+                "发现 Kite {} 新版本；当前网络按流量计费，已暂停自动下载",
+                details.info.latest_version
+            )
+            .into(),
+            false,
+        )),
         UpdatePhase::Available(details) if !quiet_download => Some((
             format!(
                 "发现 Kite {} 新版本，可在设置中下载更新",
@@ -911,9 +1187,10 @@ pub(crate) fn footer_status(cx: &App) -> Option<(SharedString, bool)> {
 }
 
 pub(crate) fn sidebar_indicator(cx: &App) -> Option<(SharedString, Option<f32>)> {
-    let auto_update = auto_update_runtime_allowed() && state(cx).auto_update;
-    match state(cx).phase {
-        UpdatePhase::Available(_) if !auto_update => Some(("更新".into(), None)),
+    let current = state(cx);
+    let auto_update = auto_update_runtime_allowed() && current.auto_update;
+    match current.phase {
+        UpdatePhase::Available(_) if !auto_update || current.metered => Some(("更新".into(), None)),
         UpdatePhase::Downloading {
             progress, manual, ..
         } if manual => Some((
@@ -974,17 +1251,24 @@ fn wait_for_updater_operation(operation_id: &str) -> Result<UpdaterOperationUi, 
     }
 }
 
+struct PreparedDownload {
+    artifact_path: PathBuf,
+    route_used: Option<UpdaterRouteUi>,
+}
+
 fn run_updater_prepare(
     artifact: Value,
+    download_route: String,
     operation_slot: Arc<Mutex<Option<String>>>,
-) -> Result<PathBuf, String> {
-    let download = windows_capability_ui::start_updater_download(artifact.clone())
+) -> Result<PreparedDownload, String> {
+    let download = windows_capability_ui::start_updater_download(artifact.clone(), &download_route)
         .map_err(|error| error.to_string())?;
     store_updater_operation(&operation_slot, &download)?;
     let download = wait_for_updater_operation(&download.operation_id)?;
     if !download.is_success() || download.artifact_path.is_none() {
         return Err(updater_operation_failure(&download));
     }
+    let route_used = download.route_used.clone();
     let artifact_path = download
         .artifact_path
         .ok_or_else(|| "更新器没有返回已下载文件路径".to_string())?;
@@ -995,7 +1279,10 @@ fn run_updater_prepare(
     if !verify.is_success() {
         return Err(updater_operation_failure(&verify));
     }
-    Ok(artifact_path)
+    Ok(PreparedDownload {
+        artifact_path,
+        route_used,
+    })
 }
 
 fn run_updater_install(
@@ -1039,6 +1326,8 @@ mod tests {
             release_notes: "## Changes\n- Faster updates".to_string(),
             update_available: true,
             reason: "newer".to_string(),
+            source: "release_api".to_string(),
+            route_used: None,
             artifact: has_artifact.then(|| {
                 serde_json::json!({
                     "size": 1024,
@@ -1056,12 +1345,21 @@ mod tests {
     }
 
     #[test]
-    fn auto_download_requires_enabled_installable_update_with_artifact() {
+    fn auto_download_requires_enabled_installable_update_without_metered_connection() {
         let update = update_available(true, true);
-        assert!(should_auto_download(&update, true));
-        assert!(!should_auto_download(&update, false));
-        assert!(!should_auto_download(&update_available(false, true), true));
-        assert!(!should_auto_download(&update_available(true, false), true));
+        assert!(should_auto_download(&update, true, false));
+        assert!(!should_auto_download(&update, false, false));
+        assert!(!should_auto_download(&update, true, true));
+        assert!(!should_auto_download(
+            &update_available(false, true),
+            true,
+            false
+        ));
+        assert!(!should_auto_download(
+            &update_available(true, false),
+            true,
+            false
+        ));
     }
 
     #[test]
@@ -1072,11 +1370,45 @@ mod tests {
             artifact_path: Some(PathBuf::from("Kite.zip")),
             verified: true,
         };
-        let projected = project_settings_state(&UpdatePhase::Ready(details), true);
+        let projected = project_settings_state(&UpdateCenterState {
+            phase: UpdatePhase::Ready(details),
+            ..UpdateCenterState::default()
+        });
         assert!(projected.update_ready);
         assert_eq!(projected.available_version, Some("0.6.99".into()));
         assert_eq!(projected.current_version, Some("0.6.98".into()));
         assert!(projected.status.unwrap().contains("自动安装"));
+    }
+
+    #[test]
+    fn background_download_retries_follow_arke_backoff_and_then_fall_back_to_manual() {
+        assert_eq!(auto_download_retry_delay(0), None);
+        assert_eq!(auto_download_retry_delay(1), Some(Duration::from_secs(60)));
+        assert_eq!(
+            auto_download_retry_delay(2),
+            Some(Duration::from_secs(10 * 60))
+        );
+        assert_eq!(
+            auto_download_retry_delay(3),
+            Some(Duration::from_secs(60 * 60))
+        );
+        assert_eq!(auto_download_retry_delay(4), None);
+    }
+
+    #[test]
+    fn route_status_surfaces_fallback_and_invalid_settings() {
+        let route = UpdaterRouteUi {
+            kind: "http_proxy".to_string(),
+            host: "127.0.0.1:7890".to_string(),
+            fell_back: true,
+            fallback_reason: Some("connection refused".to_string()),
+        };
+        let (message, warning) = route_status_message("127.0.0.1:7890", Some(&route));
+        assert!(warning);
+        assert!(message.unwrap().contains("回退到 GitHub"));
+        let (message, warning) = route_status_message("socks5://127.0.0.1:7890", None);
+        assert!(warning);
+        assert!(message.unwrap().contains("不支持 SOCKS"));
     }
 
     #[test]

@@ -194,7 +194,12 @@ struct KiteCapabilityClientSmoke {
                     "branch_favorites": ["/tmp/repo": ["main"]],
                     "protected_patterns": ["/tmp/repo": ["release/*"]],
                 ],
-                "updates": ["auto_update": false],
+                "updates": [
+                    "auto_update": false,
+                    "channel": "preview",
+                    "download_route": "https://mirror.example.com/",
+                    "last_checked_at_unix_ms": 42,
+                ],
                 "columns": [
                     "default_rule": [
                         "sort": ["key": "modified", "ascending": false],
@@ -211,9 +216,13 @@ struct KiteCapabilityClientSmoke {
         precondition(settings?.defaultColumnRule.sortKey == .modified)
         precondition((settings?.patch["appearance"] as? String) == "dark")
         precondition(settings?.autoUpdate == false)
-        precondition(
-            (settings?.patch["updates"] as? [String: Any])?["auto_update"] as? Bool == false
-        )
+        precondition(settings?.updateChannel == "preview")
+        precondition(settings?.downloadRoute == "https://mirror.example.com/")
+        precondition(settings?.updateLastCheckedAtUnixMs == 42)
+        let settingsUpdatesPatch = settings?.patch["updates"] as? [String: Any]
+        precondition(settingsUpdatesPatch?["auto_update"] as? Bool == false)
+        precondition(settingsUpdatesPatch?["channel"] as? String == "preview")
+        precondition(settingsUpdatesPatch?["download_route"] as? String == "https://mirror.example.com/")
 
         let initialSettings = try client.settingsGet()
         precondition(initialSettings.autoUpdate)
@@ -231,6 +240,8 @@ struct KiteCapabilityClientSmoke {
         ], mutating: true)
         var settingsWithRules = try client.settingsGet()
         settingsWithRules.autoUpdate = false
+        settingsWithRules.updateChannel = "stable"
+        settingsWithRules.downloadRoute = "127.0.0.1:7890"
         settingsWithRules.columnRules["/tmp/a"] = .default
         settingsWithRules.columnRules["/tmp/b"] = StoredColumnViewRule(
             sortKey: .modified,
@@ -247,6 +258,8 @@ struct KiteCapabilityClientSmoke {
         let rawTools = rawSettings["tools"] as? [String: Any] ?? [:]
         let rawUpdates = rawSettings["updates"] as? [String: Any] ?? [:]
         precondition(rawUpdates["auto_update"] as? Bool == false)
+        precondition(rawUpdates["channel"] as? String == "stable")
+        precondition(rawUpdates["download_route"] as? String == "127.0.0.1:7890")
         precondition(rawTools["pinned"] as? [String] == ["editor.vscode"])
         precondition(rawTools["hidden"] as? [String] == ["diff.kaleidoscope"])
         let rawColumns = rawSettings["columns"] as? [String: Any] ?? [:]

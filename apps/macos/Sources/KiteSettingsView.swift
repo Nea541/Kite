@@ -113,6 +113,8 @@ struct KiteSettingsView: View {
     @ObservedObject var model: KiteModel
     @ObservedObject private var toolPolicy = KiteToolPolicyStore.shared
     @State private var selection: KiteSettingsPane = .general
+    @State private var updateRouteDraft = ""
+    @FocusState private var updateRouteFocused: Bool
 
     var body: some View {
         HStack(spacing: 0) {
@@ -496,6 +498,61 @@ struct KiteSettingsView: View {
                     SettingsDivider()
 
                     SettingsRow(
+                        title: "更新通道",
+                        detail: "跟随当前构建会沿用稳定版或预览版；也可手动固定要检查的发布通道。"
+                    ) {
+                        Picker("", selection: Binding(
+                            get: { model.preferences.updateChannel },
+                            set: { model.setUpdateChannel($0) }
+                        )) {
+                            Text("跟随当前").tag("auto")
+                            Text("稳定版").tag("stable")
+                            Text("预览版").tag("preview")
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 230)
+                    }
+
+                    SettingsDivider()
+
+                    SettingsRow(
+                        title: "下载路线",
+                        detail: "可选；仅用于更新检查与下载。HTTPS 镜像会拼接 GitHub 地址，host:port 作为 HTTP 代理；留空直连 GitHub。"
+                    ) {
+                        TextField(
+                            "https://mirror.example.com/ 或 127.0.0.1:7890",
+                            text: $updateRouteDraft
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 270)
+                        .focused($updateRouteFocused)
+                        .onSubmit { commitUpdateRoute() }
+                        .onChange(of: updateRouteFocused) { focused in
+                            if !focused { commitUpdateRoute() }
+                        }
+                    }
+
+                    if let routeNotice = updateRouteNotice {
+                        SettingsDivider()
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: routeNotice.warning
+                                  ? "exclamationmark.triangle.fill"
+                                  : "info.circle.fill")
+                                .foregroundStyle(routeNotice.warning ? Color.orange : Color.secondary)
+                            Text(routeNotice.message)
+                                .font(.system(size: 11))
+                                .foregroundStyle(routeNotice.warning ? Color.primary : Color.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                    }
+
+                    SettingsDivider()
+
+                    SettingsRow(
                         title: "当前版本",
                         detail: "Kite \(KiteSettingsView.appVersion)"
                     ) {
@@ -616,6 +673,72 @@ struct KiteSettingsView: View {
                 }
             }
         }
+        .onAppear {
+            updateRouteDraft = model.preferences.downloadRoute
+        }
+        .onDisappear {
+            commitUpdateRoute()
+        }
+    }
+
+    private func commitUpdateRoute() {
+        let normalized = updateRouteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if updateRouteDraft != normalized {
+            updateRouteDraft = normalized
+        }
+        if model.preferences.downloadRoute != normalized {
+            model.setUpdateDownloadRoute(normalized)
+        }
+    }
+
+    private var updateRouteNotice: (message: String, warning: Bool)? {
+        if let error = KiteSettingsView.updateRouteValidationError(updateRouteDraft) {
+            return ("下载路线无效：\(error)", true)
+        }
+        if let route = model.updateRouteUsed {
+            if route.fellBack {
+                let reason = route.fallbackReason ?? "路线不可用"
+                return ("下载路线 \(route.host) 不可用，已自动回退到 GitHub 直连：\(reason)", true)
+            }
+            return ("上次更新通过 \(route.host) 完成", false)
+        }
+        return nil
+    }
+
+    private static func updateRouteValidationError(_ raw: String) -> String? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return nil }
+        let lower = text.lowercased()
+        if lower.hasPrefix("socks") {
+            return "更新路线不支持 SOCKS 代理，请填写 HTTP 代理，例如 127.0.0.1:7890"
+        }
+        if lower.hasPrefix("https://") {
+            guard !text.contains(where: \.isWhitespace),
+                  let url = URL(string: text),
+                  url.scheme?.lowercased() == "https",
+                  let host = url.host,
+                  !host.isEmpty,
+                  url.query == nil,
+                  url.fragment == nil else {
+                return "请输入 HTTPS 镜像地址或 HTTP 代理 host:port"
+            }
+            return nil
+        }
+        if lower.contains("://") {
+            return "镜像地址必须以 https:// 开头"
+        }
+        guard !text.contains(where: \.isWhitespace),
+              let url = URL(string: "http://\(text)"),
+              let host = url.host,
+              !host.isEmpty,
+              let port = url.port,
+              (1...65535).contains(port),
+              url.user == nil,
+              url.password == nil,
+              url.path.isEmpty else {
+            return "请输入 HTTPS 镜像地址或 HTTP 代理 host:port"
+        }
+        return nil
     }
 
     private var updateCheckInProgress: Bool {

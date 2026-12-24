@@ -483,11 +483,19 @@ pub struct SettingsTools {
 #[serde(default, deny_unknown_fields)]
 pub struct SettingsUpdates {
     pub auto_update: bool,
+    pub channel: String,
+    pub download_route: String,
+    pub last_checked_at_unix_ms: u64,
 }
 
 impl Default for SettingsUpdates {
     fn default() -> Self {
-        Self { auto_update: true }
+        Self {
+            auto_update: true,
+            channel: "auto".to_string(),
+            download_route: String::new(),
+            last_checked_at_unix_ms: 0,
+        }
     }
 }
 
@@ -880,6 +888,26 @@ fn normalize_settings(document: &mut SettingsDocument) -> Result<(), CoreError> 
     }
     document.layout.column_width = document.layout.column_width.clamp(240, 480);
     document.git.auto_fetch_minutes = document.git.auto_fetch_minutes.clamp(5, 240);
+    document.updates.channel = document.updates.channel.trim().to_ascii_lowercase();
+    if document.updates.channel.is_empty() {
+        document.updates.channel = "auto".to_string();
+    }
+    if !matches!(
+        document.updates.channel.as_str(),
+        "auto" | "stable" | "preview"
+    ) {
+        return Err(settings_invalid(
+            "updates.channel",
+            "updates.channel must be auto, stable, or preview",
+        ));
+    }
+    document.updates.download_route = document.updates.download_route.trim().to_string();
+    if document.updates.download_route.chars().count() > 2048 {
+        return Err(settings_invalid(
+            "updates.download_route",
+            "updates.download_route must not exceed 2048 characters",
+        ));
+    }
     if document.columns.rules.len() > MAX_COLUMN_RULES {
         return Err(settings_too_large());
     }
@@ -997,6 +1025,15 @@ fn changed_settings_fields(before: &SettingsDocument, after: &SettingsDocument) 
     }
     if before.updates.auto_update != after.updates.auto_update {
         fields.push("updates.auto_update".to_string());
+    }
+    if before.updates.channel != after.updates.channel {
+        fields.push("updates.channel".to_string());
+    }
+    if before.updates.download_route != after.updates.download_route {
+        fields.push("updates.download_route".to_string());
+    }
+    if before.updates.last_checked_at_unix_ms != after.updates.last_checked_at_unix_ms {
+        fields.push("updates.last_checked_at_unix_ms".to_string());
     }
     fields
 }

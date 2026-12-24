@@ -1461,6 +1461,8 @@ pub enum CoreRequest {
         #[serde(default)]
         channel: Option<String>,
         #[serde(default)]
+        download_route: Option<String>,
+        #[serde(default)]
         target: Option<String>,
         #[serde(default)]
         timeout_ms: Option<u64>,
@@ -1471,6 +1473,8 @@ pub enum CoreRequest {
         #[serde(default)]
         schema_version: Option<u32>,
         artifact: Value,
+        #[serde(default)]
+        download_route: Option<String>,
         #[serde(default)]
         resume_policy: Option<String>,
         #[serde(default)]
@@ -2816,6 +2820,7 @@ impl CoreRequest {
             Self::UpdaterCheck {
                 schema_version,
                 channel,
+                download_route,
                 target,
                 timeout_ms,
                 include_release_notes,
@@ -2824,6 +2829,7 @@ impl CoreRequest {
                 json!({
                     "schema_version": schema_version,
                     "channel": channel,
+                    "download_route": download_route,
                     "target": target,
                     "timeout_ms": timeout_ms,
                     "include_release_notes": include_release_notes,
@@ -2832,6 +2838,7 @@ impl CoreRequest {
             Self::UpdaterDownload {
                 schema_version,
                 artifact,
+                download_route,
                 resume_policy,
                 wait_ms,
                 operation_timeout_ms,
@@ -2840,6 +2847,7 @@ impl CoreRequest {
                 json!({
                     "schema_version": schema_version,
                     "artifact": artifact,
+                    "download_route": download_route,
                     "resume_policy": resume_policy,
                     "wait_ms": wait_ms,
                     "operation_timeout_ms": operation_timeout_ms,
@@ -6209,6 +6217,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 json!({
                     "schema_version": { "type": "integer", "enum": [1], "default": 1 },
                     "channel": { "type": "string", "enum": ["auto", "stable", "preview"], "default": "auto" },
+                    "download_route": { "type": "string", "maxLength": 2048, "default": "", "description": "Optional updater-only HTTPS mirror prefix or HTTP proxy host:port." },
                     "target": { "type": "string", "enum": ["auto", "windows-x86_64", "macos-aarch64"], "default": "auto" },
                     "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 120000, "default": 30000 },
                     "include_release_notes": { "type": "boolean", "default": true }
@@ -6226,6 +6235,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 json!({
                     "schema_version": { "type": "integer", "enum": [1], "default": 1 },
                     "artifact": updater_artifact_schema(true),
+                    "download_route": { "type": "string", "maxLength": 2048, "default": "", "description": "Optional updater-only HTTPS mirror prefix or HTTP proxy host:port." },
                     "resume_policy": { "type": "string", "enum": ["auto", "restart"], "default": "auto" },
                     "wait_ms": { "type": "integer", "minimum": 0, "maximum": 30000, "default": 0 },
                     "operation_timeout_ms": { "type": "integer", "minimum": 1, "maximum": 21600000, "default": 1800000 }

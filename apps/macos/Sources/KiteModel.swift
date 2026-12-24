@@ -905,9 +905,12 @@ final class KiteModel: ObservableObject {
     @Published private(set) var updateCancelRequested = false
     @Published private(set) var updateReadyForInstall = false
     @Published private(set) var automaticUpdateCheckInProgress = false
+    @Published private(set) var updateRouteUsed: KiteUpdaterRouteStatus?
     private var pendingUpdate: KiteUpdaterCheck?
     private var preparedUpdateArtifactPath: String?
     private var updateAutoCheckTask: Task<Void, Never>?
+    private var automaticUpdateDownloadRetryTask: Task<Void, Never>?
+    private var automaticUpdateDownloadFailures = 0
     private var automaticUpdateInstallTask: Task<Void, Never>?
     private var automaticIdleUpdateRestartRequested = false
     private var updateInstallHandedOff = false
@@ -979,6 +982,7 @@ final class KiteModel: ObservableObject {
         columnRefreshTask?.cancel()
         gitAutoFetchTask?.cancel()
         updateAutoCheckTask?.cancel()
+        automaticUpdateDownloadRetryTask?.cancel()
         automaticUpdateInstallTask?.cancel()
         peripheralStateTask?.cancel()
         for task in tabHydrationTasks.values {
@@ -999,18 +1003,37 @@ final class KiteModel: ObservableObject {
         updatePreferences { $0.autoUpdate = enabled }
         guard preferences.autoUpdate == enabled else { return }
         if enabled {
-            scheduleAutomaticUpdates(immediate: true)
+            scheduleAutomaticUpdates(immediate: true, forceFirstCheck: true)
             scheduleAutomaticUpdateInstallIfReady()
         } else {
+            automaticUpdateDownloadRetryTask?.cancel()
+            automaticUpdateDownloadRetryTask = nil
+            automaticUpdateDownloadFailures = 0
             automaticUpdateInstallTask?.cancel()
             automaticUpdateInstallTask = nil
-            if !automaticUpdateCheckInProgress {
+            if !automaticUpdateCheckInProgress && !updateInProgress {
                 // Let an in-flight download finish; the loop exits as soon as it
                 // returns. Cancelling the task here would orphan the Core operation.
                 updateAutoCheckTask?.cancel()
                 updateAutoCheckTask = nil
             }
         }
+    }
+
+    func setUpdateChannel(_ channel: String) {
+        let normalized = ["auto", "stable", "preview"].contains(channel) ? channel : "auto"
+        updatePreferences { $0.updateChannel = normalized }
+        guard preferences.updateChannel == normalized else { return }
+        updateRouteUsed = nil
+        guard preferences.autoUpdate, Self.automaticUpdatesAllowed else { return }
+        scheduleAutomaticUpdates(immediate: true, forceFirstCheck: true)
+    }
+
+    func setUpdateDownloadRoute(_ route: String) {
+        let normalized = route.trimmingCharacters(in: .whitespacesAndNewlines)
+        updatePreferences { $0.downloadRoute = normalized }
+        guard preferences.downloadRoute == normalized else { return }
+        updateRouteUsed = nil
     }
 
     func beginCapture() {
@@ -1137,7 +1160,22 @@ final class KiteModel: ObservableObject {
         return Bundle.main.bundleIdentifier == "com.wyz541.kite"
     }
 
-    private func scheduleAutomaticUpdates(immediate: Bool = false) {
+    private static let automaticUpdateCheckIntervalMs: UInt64 = 50 * 60 * 1000
+
+    private static func currentUnixMilliseconds() -> UInt64 {
+        UInt64(max(0, Date().timeIntervalSince1970 * 1000))
+    }
+
+    private func automaticUpdateCheckDue() -> Bool {
+        let last = preferences.updateLastCheckedAtUnixMs
+        let now = Self.currentUnixMilliseconds()
+        return last == 0 || now < last || now - last >= Self.automaticUpdateCheckIntervalMs
+    }
+
+    private func scheduleAutomaticUpdates(
+        immediate: Bool = false,
+        forceFirstCheck: Bool = false
+    ) {
         updateAutoCheckTask?.cancel()
         updateAutoCheckTask = nil
         guard preferences.autoUpdate, Self.automaticUpdatesAllowed else { return }
@@ -1146,12 +1184,16 @@ final class KiteModel: ObservableObject {
             if initialDelay > 0 {
                 try? await Task.sleep(nanoseconds: initialDelay)
             }
+            var shouldForce = forceFirstCheck
             while !Task.isCancelled {
                 let shouldContinue: Bool
                 do {
                     guard let self else { return }
                     guard self.preferences.autoUpdate, Self.automaticUpdatesAllowed else { return }
-                    await self.performUpdateCheck(manual: false)
+                    if shouldForce || self.automaticUpdateCheckDue() {
+                        shouldForce = false
+                        await self.performUpdateCheck(manual: false)
+                    }
                     shouldContinue = self.preferences.autoUpdate
                 }
                 guard !Task.isCancelled, shouldContinue else { return }
@@ -3818,15 +3860,21 @@ final class KiteModel: ObservableObject {
             updateReadyForInstall = false
             preparedUpdateArtifactPath = nil
             pendingUpdate = nil
+            updateRouteUsed = nil
+            automaticUpdateDownloadRetryTask?.cancel()
+            automaticUpdateDownloadRetryTask = nil
+            automaticUpdateDownloadFailures = 0
             errorMessage = nil
         }
 
         let capability = self.capability
         let priority: TaskPriority = manual ? .userInitiated : .utility
+        let channel = preferences.updateChannel
+        let downloadRoute = preferences.downloadRoute
         let checked: Result<KiteUpdaterCheck, Error>
         do {
             let update = try await Task.detached(priority: priority) {
-                try capability.updaterCheck()
+                try capability.updaterCheck(channel: channel, downloadRoute: downloadRoute)
             }.value
             checked = .success(update)
         } catch {
@@ -3839,6 +3887,9 @@ final class KiteModel: ObservableObject {
         }
         guard !Task.isCancelled else { return }
 
+        let checkedAt = Self.currentUnixMilliseconds()
+        updatePreferences { $0.updateLastCheckedAtUnixMs = checkedAt }
+
         switch checked {
         case .failure(let error):
             if manual {
@@ -3846,6 +3897,7 @@ final class KiteModel: ObservableObject {
                 errorMessage = error.localizedDescription
             }
         case .success(let update):
+            updateRouteUsed = update.routeUsed
             guard update.updateAvailable else {
                 if manual {
                     updateStatusMessage = "Kite \(update.currentVersion) 已是最新版本"
@@ -3857,6 +3909,9 @@ final class KiteModel: ObservableObject {
             updateReleaseNotes = summarizedReleaseNotes(update.releaseNotes)
             updateReadyForInstall = false
             preparedUpdateArtifactPath = nil
+            automaticUpdateDownloadRetryTask?.cancel()
+            automaticUpdateDownloadRetryTask = nil
+            automaticUpdateDownloadFailures = 0
             if !update.installSupported {
                 updateStatusMessage = "发现 Kite \(update.latestVersion)，当前构建不可自动安装"
             } else if preferences.autoUpdate {
@@ -3885,6 +3940,9 @@ final class KiteModel: ObservableObject {
             }
             return
         }
+        automaticUpdateDownloadRetryTask?.cancel()
+        automaticUpdateDownloadRetryTask = nil
+        automaticUpdateDownloadFailures = 0
         Task { [weak self] in
             await self?.downloadAvailableUpdate(automatic: false)
         }
@@ -3917,14 +3975,18 @@ final class KiteModel: ObservableObject {
         do {
             let capability = self.capability
             let priority: TaskPriority = automatic ? .utility : .userInitiated
+            let downloadRoute = preferences.downloadRoute
             var download = try await Task.detached(priority: priority) {
-                try capability.updaterDownload(artifact: artifact)
+                try capability.updaterDownload(artifact: artifact, downloadRoute: downloadRoute)
             }.value
             download = try await awaitUpdaterTerminal(
                 download,
                 version: update.latestVersion,
                 runningMessage: "正在下载 Kite \(update.latestVersion)…"
             )
+            if let route = KiteUpdaterRouteStatus(value: download.result?["route_used"]) {
+                updateRouteUsed = route
+            }
             guard download.state == "succeeded", let artifactPath = download.destinationPath else {
                 throw KiteCapabilityClientError.operationFailed(
                     download.error?.message ?? "更新下载未成功"
@@ -3948,6 +4010,9 @@ final class KiteModel: ObservableObject {
 
             preparedUpdateArtifactPath = artifactPath
             updateReadyForInstall = true
+            automaticUpdateDownloadRetryTask?.cancel()
+            automaticUpdateDownloadRetryTask = nil
+            automaticUpdateDownloadFailures = 0
             if automatic && preferences.autoUpdate {
                 updateStatusMessage = "Kite \(update.latestVersion) 已下载并完成校验，将在退出或空闲时自动安装"
                 scheduleAutomaticUpdateInstallIfReady()
@@ -3958,12 +4023,56 @@ final class KiteModel: ObservableObject {
             updateReadyForInstall = false
             preparedUpdateArtifactPath = nil
             if updateCancelRequested || error is CancellationError {
+                automaticUpdateDownloadFailures = 0
                 updateStatusMessage = "已取消下载 Kite \(update.latestVersion)"
                 errorMessage = nil
+            } else if automatic, preferences.autoUpdate {
+                automaticUpdateDownloadFailures += 1
+                if let delay = Self.automaticUpdateDownloadRetryDelay(
+                    failedAttempts: automaticUpdateDownloadFailures
+                ) {
+                    updateStatusMessage = "Kite 更新下载失败，将在 \(Self.formatAutomaticUpdateDelay(delay)) 后自动重试（\(automaticUpdateDownloadFailures)/\(Self.automaticUpdateDownloadMaxTries)）…"
+                    errorMessage = nil
+                    scheduleAutomaticUpdateDownloadRetry(after: delay)
+                } else {
+                    automaticUpdateDownloadFailures = 0
+                    updateStatusMessage = "Kite 更新下载多次失败，可在设置中重试"
+                    errorMessage = error.localizedDescription
+                }
             } else {
                 updateStatusMessage = "Kite 更新下载失败，可在设置中重试"
                 errorMessage = error.localizedDescription
             }
+        }
+    }
+
+    private static let automaticUpdateDownloadMaxTries = 4
+    private static let automaticUpdateDownloadRetryDelays: [UInt64] = [60, 10 * 60, 60 * 60]
+
+    private static func automaticUpdateDownloadRetryDelay(failedAttempts: Int) -> UInt64? {
+        guard failedAttempts > 0, failedAttempts < automaticUpdateDownloadMaxTries else {
+            return nil
+        }
+        return automaticUpdateDownloadRetryDelays[min(failedAttempts - 1, automaticUpdateDownloadRetryDelays.count - 1)]
+    }
+
+    private static func formatAutomaticUpdateDelay(_ seconds: UInt64) -> String {
+        if seconds >= 3600 {
+            return "\(seconds / 3600) 小时"
+        }
+        if seconds >= 60 {
+            return "\(seconds / 60) 分钟"
+        }
+        return "\(seconds) 秒"
+    }
+
+    private func scheduleAutomaticUpdateDownloadRetry(after seconds: UInt64) {
+        automaticUpdateDownloadRetryTask?.cancel()
+        automaticUpdateDownloadRetryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard self.preferences.autoUpdate, !self.updateInProgress else { return }
+            await self.downloadAvailableUpdate(automatic: true)
         }
     }
 

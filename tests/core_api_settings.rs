@@ -1011,6 +1011,9 @@ fn settings_update_round_trips_auto_update_and_resets_updates_group() {
     let mut api = api_for(&root);
     let defaults = current_settings(&mut api, "updates-default");
     assert_eq!(defaults["updates"]["auto_update"], true);
+    assert_eq!(defaults["updates"]["channel"], "auto");
+    assert_eq!(defaults["updates"]["download_route"], "");
+    assert_eq!(defaults["updates"]["last_checked_at_unix_ms"], 0);
 
     let updated = invoke(
         &mut api,
@@ -1018,12 +1021,36 @@ fn settings_update_round_trips_auto_update_and_resets_updates_group() {
         json!({
             "expected_revision": defaults["revision"],
             "mode": "merge",
-            "settings": { "updates": { "auto_update": false } }
+            "settings": {
+                "updates": {
+                    "auto_update": false,
+                    "channel": "preview",
+                    "download_route": " https://mirror.example.com/ ",
+                    "last_checked_at_unix_ms": 42
+                }
+            }
         }),
         "updates-disable",
     );
-    assert_eq!(updated["changed_fields"], json!(["updates.auto_update"]));
+    assert_eq!(
+        updated["changed_fields"],
+        json!([
+            "updates.auto_update",
+            "updates.channel",
+            "updates.download_route",
+            "updates.last_checked_at_unix_ms"
+        ])
+    );
     assert_eq!(updated["settings"]["updates"]["auto_update"], false);
+    assert_eq!(updated["settings"]["updates"]["channel"], "preview");
+    assert_eq!(
+        updated["settings"]["updates"]["download_route"],
+        "https://mirror.example.com/"
+    );
+    assert_eq!(
+        updated["settings"]["updates"]["last_checked_at_unix_ms"],
+        42
+    );
 
     let reset = invoke(
         &mut api,
@@ -1036,9 +1063,14 @@ fn settings_update_round_trips_auto_update_and_resets_updates_group() {
     );
     assert_eq!(reset["reset_groups"], json!(["updates"]));
     assert_eq!(reset["settings"]["updates"]["auto_update"], true);
+    assert_eq!(reset["settings"]["updates"]["channel"], "auto");
+    assert_eq!(reset["settings"]["updates"]["download_route"], "");
+    assert_eq!(reset["settings"]["updates"]["last_checked_at_unix_ms"], 0);
 
     let mut replacement = reset["settings"].clone();
     replacement["updates"]["auto_update"] = json!(false);
+    replacement["updates"]["channel"] = json!("stable");
+    replacement["updates"]["download_route"] = json!("127.0.0.1:7890");
     let replaced = invoke(
         &mut api,
         "settings_update",
@@ -1050,6 +1082,11 @@ fn settings_update_round_trips_auto_update_and_resets_updates_group() {
         "updates-replace",
     );
     assert_eq!(replaced["settings"]["updates"]["auto_update"], false);
+    assert_eq!(replaced["settings"]["updates"]["channel"], "stable");
+    assert_eq!(
+        replaced["settings"]["updates"]["download_route"],
+        "127.0.0.1:7890"
+    );
 
     let mut incomplete = replacement;
     incomplete.as_object_mut().unwrap().remove("updates");

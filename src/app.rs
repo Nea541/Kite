@@ -6951,7 +6951,12 @@ impl KiteApp {
         self.show_size_column = preferences.size_column_visible;
         self.preferred_column_width = preferences.column_width;
         self.start_git_auto_fetch(git_auto_fetch, git_auto_fetch_minutes, cx);
-        update_center::set_auto_update_enabled(cx, preferences.updates_auto_update);
+        update_center::set_update_preferences(
+            cx,
+            preferences.updates_auto_update,
+            &preferences.updates_channel,
+            &preferences.updates_download_route,
+        );
         cx.notify();
     }
 

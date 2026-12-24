@@ -218,15 +218,16 @@ https://raw.githubusercontent.com/Nea541/Kite/main/Cargo.toml  # 仅诊断提示
 
 ### 4.3 代理
 
-代理候选顺序：
+更新请求先使用可选的更新专用路线，再回退普通直连候选：
 
-1. 环境变量：`ALL_PROXY`、`all_proxy`、`HTTPS_PROXY`、`https_proxy`、`HTTP_PROXY`、`http_proxy`。
-2. 平台系统代理。
-3. 直连。
+1. `download_route` 配置的 HTTPS 镜像前缀或 HTTP 代理。
+2. 环境变量：`ALL_PROXY`、`all_proxy`、`HTTPS_PROXY`、`https_proxy`、`HTTP_PROXY`、`http_proxy`。
+3. 平台系统代理。
+4. 直连。
 
 Windows 系统代理读取当前用户 Internet Settings 的 HTTP/HTTPS/SOCKS5；macOS 系统代理读取 `scutil --proxy` 中启用的 HTTPS/HTTP/SOCKS5。代理只改变传输路径，不改变 Release 主机白名单、artifact URL 规则或 SHA-256 校验。
 
-代理失败必须尝试下一个候选。错误只报告“网络/代理不可用”类别，不回显凭据。用户显式提供无效代理 URL 返回 `updater_proxy_invalid`。
+`download_route` 只影响更新检查和下载。支持 `https://mirror.example.com/` 镜像前缀和 `host:port` HTTP 代理；`socks://`、非 HTTPS 前缀和其他无法识别的文本在设置页显示校验错误并按直连处理。配置路线失败或路线返回的内容未通过大小/SHA-256 校验时，自动回退 GitHub 直连，并把结果写入 `route_used`：`kind`、`host`、`fell_back`、`fallback_reason`。
 
 ### 4.4 超时、重试与大小
 
@@ -448,6 +449,11 @@ UI 只能按 `state + phase + progress` 显示，不得为每个 capability 再�
       "enum": ["auto", "stable", "preview"],
       "default": "auto"
     },
+    "download_route": {
+      "type": "string",
+      "default": "",
+      "description": "Optional updater-only HTTPS mirror prefix or HTTP proxy host:port."
+    },
     "target": {
       "type": "string",
       "enum": ["auto", "windows-x86_64", "macos-aarch64"],
@@ -481,6 +487,7 @@ UI 只能按 `state + phase + progress` 显示，不得为每个 capability 再�
   },
   "channel": "stable",
   "source": "release_api",
+  "route_used": null,
   "latest": {
     "version": "0.6.94",
     "release_tag": "v0.6.94",
@@ -570,6 +577,11 @@ UI 只能按 `state + phase + progress` 显示，不得为每个 capability 再�
         "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
         "release_bound": { "type": "boolean", "const": true }
       }
+    },
+    "download_route": {
+      "type": "string",
+      "default": "",
+      "description": "Optional updater-only HTTPS mirror prefix or HTTP proxy host:port."
     },
     "resume_policy": {
       "type": "string",

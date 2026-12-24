@@ -25,6 +25,8 @@ struct ServerState {
     atom_feed: Option<String>,
     range_enabled: bool,
     delay: Duration,
+    corrupt_proxy_asset: bool,
+    requests: Vec<String>,
 }
 
 struct FixtureServer {
@@ -52,6 +54,8 @@ impl FixtureServer {
             atom_feed: None,
             range_enabled: true,
             delay: Duration::ZERO,
+            corrupt_proxy_asset: false,
+            requests: Vec::new(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let thread_state = state.clone();
@@ -106,6 +110,14 @@ impl FixtureServer {
 
     fn set_release_latest_status(&self, status: u16) {
         self.state.lock().unwrap().release_latest_status = status;
+    }
+
+    fn set_corrupt_proxy_asset(&self, corrupt: bool) {
+        self.state.lock().unwrap().corrupt_proxy_asset = corrupt;
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.state.lock().unwrap().requests.clone()
     }
 
     fn set_release_json(&self, release: Value) {
@@ -189,6 +201,18 @@ fn handle_connection(
     Ok(())
 }
 
+fn normalize_request_target(target: &str) -> String {
+    let without_scheme = target
+        .strip_prefix("http://")
+        .or_else(|| target.strip_prefix("https://"));
+    let Some(rest) = without_scheme else {
+        return target.to_string();
+    };
+    rest.find('/')
+        .map(|index| rest[index..].to_string())
+        .unwrap_or_else(|| "/".to_string())
+}
+
 type RouteResponse = (u16, &'static str, Vec<u8>, Vec<(String, String)>);
 
 fn route_request(
@@ -197,6 +221,10 @@ fn route_request(
     headers: &HashMap<String, String>,
     state: &Arc<Mutex<ServerState>>,
 ) -> std::io::Result<RouteResponse> {
+    let proxy_request = path.starts_with("http://") || path.starts_with("https://");
+    state.lock().unwrap().requests.push(path.to_string());
+    let normalized_target = normalize_request_target(path);
+    let path = normalized_target.as_str();
     if path == "/api/releases/latest" {
         let state = state.lock().unwrap();
         if state.release_latest_status != 200 {
@@ -255,15 +283,19 @@ fn route_request(
         let Some((_tag, file_name)) = download.split_once('/') else {
             return Ok((404, "text/plain", b"not found".to_vec(), Vec::new()));
         };
-        let (asset, asset_name, range_enabled, delay) = {
+        let (mut asset, asset_name, range_enabled, delay, corrupt_proxy_asset) = {
             let state = state.lock().unwrap();
             (
                 state.asset.clone(),
                 state.asset_name.clone(),
                 state.range_enabled,
                 state.delay,
+                state.corrupt_proxy_asset,
             )
         };
+        if proxy_request && corrupt_proxy_asset && !asset.is_empty() {
+            asset[0] ^= 0xff;
+        }
         if file_name == "SHA256SUMS.txt" {
             let hash = hex_sha256(&asset);
             let mut names =
@@ -1564,5 +1596,307 @@ fn updater_sha256_large_file_receipt_latency() {
         durations[p95_index],
         durations.len()
     );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn updater_route_uses_configured_http_proxy_for_check_and_download() {
+    let asset = zip_fixture();
+    let hash = hex_sha256(&asset);
+    let server = FixtureServer::start(asset.clone());
+    server.set_release(
+        "0.6.94",
+        "Kite-v0.6.94-windows-x64.zip",
+        &hash,
+        asset.len() as u64,
+    );
+    let proxy = server
+        .base_url
+        .strip_prefix("http://")
+        .expect("fixture address")
+        .to_string();
+    let root = temporary_root("route-proxy");
+    let mut api = fixture_api(&server, &root);
+
+    let checked = api
+        .invoke(
+            "updater_check",
+            json!({
+                "target": "windows-x86_64",
+                "download_route": proxy
+            }),
+            confirmed_context("route-proxy-check"),
+        )
+        .expect("route check");
+    assert_eq!(checked.data["source"], "release_api");
+    assert_eq!(checked.data["route_used"]["kind"], "http_proxy");
+    assert_eq!(checked.data["route_used"]["host"], proxy);
+    assert_eq!(checked.data["route_used"]["fell_back"], false);
+    assert!(
+        server.requests().first().is_some_and(|target| {
+            target.starts_with("http://") && target.contains("/api/releases/latest")
+        }),
+        "configured proxy must carry the API request: {:?}",
+        server.requests()
+    );
+
+    let artifact = checked.data["artifact"].clone();
+    let downloaded = invoke_terminal(
+        &mut api,
+        "updater_download",
+        json!({
+            "artifact": artifact,
+            "download_route": proxy,
+            "wait_ms": 0,
+        }),
+        confirmed_context("route-proxy-download"),
+    );
+    assert_eq!(
+        downloaded.data["operation"]["state"], "succeeded",
+        "download snapshot: {}",
+        downloaded.data
+    );
+    assert_eq!(
+        downloaded.data["operation"]["result"]["route_used"]["kind"],
+        "http_proxy"
+    );
+    assert_eq!(
+        downloaded.data["operation"]["result"]["route_used"]["fell_back"],
+        false
+    );
+    assert!(
+        server.requests().iter().any(|target| {
+            target.starts_with("http://") && target.contains("/releases/download/")
+        }),
+        "configured proxy must carry the artifact request: {:?}",
+        server.requests()
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn updater_route_falls_back_to_github_when_proxy_fails() {
+    let asset = zip_fixture();
+    let hash = hex_sha256(&asset);
+    let server = FixtureServer::start(asset.clone());
+    server.set_release(
+        "0.6.94",
+        "Kite-v0.6.94-windows-x64.zip",
+        &hash,
+        asset.len() as u64,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").expect("reserve dead proxy port");
+    let dead_proxy = listener.local_addr().unwrap().to_string();
+    drop(listener);
+    let root = temporary_root("route-fallback");
+    let mut api = fixture_api(&server, &root);
+
+    let checked = api
+        .invoke(
+            "updater_check",
+            json!({
+                "target": "windows-x86_64",
+                "download_route": dead_proxy
+            }),
+            confirmed_context("route-fallback-check"),
+        )
+        .expect("direct fallback check");
+    assert_eq!(checked.data["source"], "release_api");
+    assert_eq!(checked.data["route_used"]["kind"], "http_proxy");
+    assert_eq!(checked.data["route_used"]["host"], dead_proxy);
+    assert_eq!(checked.data["route_used"]["fell_back"], true);
+    assert!(
+        checked.data["route_used"]["fallback_reason"]
+            .as_str()
+            .is_some_and(|reason| !reason.is_empty())
+    );
+    assert!(
+        server
+            .requests()
+            .first()
+            .is_some_and(|target| target == "/api/releases/latest"),
+        "fallback must reach the fixture directly: {:?}",
+        server.requests()
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn updater_route_retries_direct_when_proxy_asset_fails_integrity() {
+    let asset = zip_fixture();
+    let hash = hex_sha256(&asset);
+    let server = FixtureServer::start(asset.clone());
+    server.set_release(
+        "0.6.94",
+        "Kite-v0.6.94-windows-x64.zip",
+        &hash,
+        asset.len() as u64,
+    );
+    let proxy = server
+        .base_url
+        .strip_prefix("http://")
+        .expect("fixture address")
+        .to_string();
+    let root = temporary_root("route-integrity");
+    let mut api = fixture_api(&server, &root);
+    let checked = api
+        .invoke(
+            "updater_check",
+            json!({
+                "target": "windows-x86_64",
+                "download_route": proxy
+            }),
+            confirmed_context("route-integrity-check"),
+        )
+        .expect("route integrity check");
+    let artifact = checked.data["artifact"].clone();
+    server.set_corrupt_proxy_asset(true);
+
+    let downloaded = invoke_terminal(
+        &mut api,
+        "updater_download",
+        json!({
+            "artifact": artifact,
+            "download_route": proxy,
+            "wait_ms": 0,
+        }),
+        confirmed_context("route-integrity-download"),
+    );
+    assert_eq!(
+        downloaded.data["operation"]["state"], "succeeded",
+        "download snapshot: {}",
+        downloaded.data
+    );
+    assert_eq!(
+        downloaded.data["operation"]["result"]["route_used"]["fell_back"],
+        true
+    );
+    assert!(
+        downloaded.data["operation"]["result"]["route_used"]["fallback_reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("SHA-256"))
+    );
+    let download_requests = server
+        .requests()
+        .into_iter()
+        .filter(|target| target.contains("/releases/download/"))
+        .collect::<Vec<_>>();
+    assert!(
+        download_requests
+            .iter()
+            .any(|target| target.starts_with("http://")),
+        "route download must be attempted first: {download_requests:?}"
+    );
+    assert!(
+        download_requests
+            .iter()
+            .any(|target| target.starts_with("/releases/download/")),
+        "direct GitHub retry must follow the bad mirror artifact: {download_requests:?}"
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn updater_route_carries_stable_page_and_checksum_fallback_requests() {
+    let asset = zip_fixture();
+    let hash = hex_sha256(&asset);
+    let server = FixtureServer::start(asset.clone());
+    server.set_release(
+        "0.6.94",
+        "Kite-v0.6.94-windows-x64.zip",
+        &hash,
+        asset.len() as u64,
+    );
+    server.set_release_latest_status(403);
+    let proxy = server
+        .base_url
+        .strip_prefix("http://")
+        .expect("fixture address")
+        .to_string();
+    let root = temporary_root("route-page-fallback");
+    let mut api = fixture_api(&server, &root);
+
+    let checked = api
+        .invoke(
+            "updater_check",
+            json!({
+                "target": "windows-x86_64",
+                "download_route": proxy
+            }),
+            confirmed_context("route-page-fallback"),
+        )
+        .expect("route page fallback");
+    assert_eq!(checked.data["source"], "release_page_fallback");
+    assert_eq!(checked.data["route_used"]["fell_back"], true);
+    let requests = server.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|target| target.starts_with("http://") && target.contains("/releases/latest")),
+        "release page must use the configured route: {requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|target| { target.starts_with("http://") && target.contains("SHA256SUMS.txt") }),
+        "checksum discovery must use the configured route: {requests:?}"
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn updater_route_carries_preview_atom_and_checksum_fallback_requests() {
+    let asset = zip_fixture();
+    let hash = hex_sha256(&asset);
+    let server = FixtureServer::start(asset.clone());
+    let preview = server.release_value(
+        "0.6.94-preview.2",
+        "Kite-v0.6.94-preview.2-windows-x64.zip",
+        &hash,
+        asset.len() as u64,
+    );
+    server.set_releases(vec![preview]);
+    server.set_release_list_failure(Some(
+        "<?xml version=\"1.0\"?><feed xmlns=\"http://www.w3.org/2005/Atom\"><entry><updated>2026-12-23T00:00:00Z</updated><link rel=\"alternate\" href=\"https://github.com/Nea541/Kite/releases/tag/v0.6.94-preview.2\"/></entry></feed>".to_string(),
+    ));
+    let proxy = server
+        .base_url
+        .strip_prefix("http://")
+        .expect("fixture address")
+        .to_string();
+    let root = temporary_root("route-feed-fallback");
+    let mut api = fixture_api(&server, &root);
+
+    let checked = api
+        .invoke(
+            "updater_check",
+            json!({
+                "channel": "preview",
+                "target": "windows-x86_64",
+                "download_route": proxy
+            }),
+            confirmed_context("route-feed-fallback"),
+        )
+        .expect("route feed fallback");
+    assert_eq!(checked.data["source"], "release_feed_fallback");
+    assert_eq!(checked.data["route_used"]["fell_back"], true);
+    let requests = server.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|target| target.starts_with("http://") && target.contains("/releases.atom")),
+        "release feed must use the configured route: {requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|target| { target.starts_with("http://") && target.contains("SHA256SUMS.txt") }),
+        "preview checksum discovery must use the configured route: {requests:?}"
+    );
+
     let _ = fs::remove_dir_all(root);
 }

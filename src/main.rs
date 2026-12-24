@@ -83,6 +83,9 @@ mod table;
 #[cfg(any(windows, feature = "gpui-preview"))]
 mod tabs;
 #[cfg(any(windows, feature = "gpui-preview"))]
+pub use kite_core::update_route;
+
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod update_center;
 #[cfg(any(windows, feature = "gpui-preview"))]
 mod windows_capability_ui;
