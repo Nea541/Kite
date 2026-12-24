@@ -2,6 +2,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::actions::{
     CloseTab, NewTab, NextTab, PreviousTab, ShowDocumentsMode, ShowFilesMode, ShowGitMode,
@@ -50,8 +52,13 @@ pub struct KiteWindow {
     restored_git_client_windows: Vec<GitClientWindowSessionDto>,
     status_message: Option<SharedString>,
     restore_warning: Option<SharedString>,
-    session_revision: Option<String>,
+    session_revision: Arc<Mutex<Option<String>>>,
+    session_save_gate: Arc<Mutex<()>>,
+    session_save_stopped: Arc<AtomicBool>,
+    session_save_tx: futures_channel::mpsc::UnboundedSender<SessionStateDto>,
+    last_scheduled_session: Option<SessionStateDto>,
     last_persisted_session: Option<SessionStateDto>,
+    _session_save_task: Task<()>,
     _documents_subscription: Subscription,
     _documents_close_subscription: Subscription,
     _git_subscriptions: Vec<Subscription>,
@@ -74,6 +81,9 @@ impl KiteWindow {
         };
         let restored = restored_session.as_ref().map(|loaded| &loaded.state);
         let restored_session_revision = restored.and_then(|state| state.revision.clone());
+        let session_revision = Arc::new(Mutex::new(restored_session_revision));
+        let (session_save_tx, mut session_save_rx) =
+            futures_channel::mpsc::unbounded::<SessionStateDto>();
         let documents_tab = restored
             .as_ref()
             .and_then(|state| {
@@ -121,8 +131,13 @@ impl KiteWindow {
             restored_git_client_windows,
             status_message: None,
             restore_warning: None,
-            session_revision: restored_session_revision,
+            session_revision: Arc::clone(&session_revision),
+            session_save_gate: Arc::new(Mutex::new(())),
+            session_save_stopped: Arc::new(AtomicBool::new(false)),
+            session_save_tx,
+            last_scheduled_session: None,
             last_persisted_session: None,
+            _session_save_task: Task::ready(()),
             _documents_subscription: documents_subscription,
             _documents_close_subscription: documents_close_subscription,
             _git_subscriptions: Vec::new(),
@@ -166,6 +181,47 @@ impl KiteWindow {
             }
         }
 
+        let worker_revision = Arc::clone(&this.session_revision);
+        let worker_gate = Arc::clone(&this.session_save_gate);
+        let worker_stopped = Arc::clone(&this.session_save_stopped);
+        this._session_save_task = cx.spawn(async move |this, cx| {
+            while let Ok(mut state) = session_save_rx.recv().await {
+                while let Ok(latest) = session_save_rx.try_recv() {
+                    state = latest;
+                }
+                if worker_stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                let revision = Arc::clone(&worker_revision);
+                let gate = Arc::clone(&worker_gate);
+                let stopped = Arc::clone(&worker_stopped);
+                let (state, saved, skipped) = cx
+                    .background_spawn(async move {
+                        let _guard = gate.lock().unwrap_or_else(|error| error.into_inner());
+                        if stopped.load(Ordering::Acquire) {
+                            return (state, false, true);
+                        }
+                        state.revision = revision
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .clone();
+                        let saved = session::save_session(&mut state).is_ok();
+                        if saved && state.revision.is_some() {
+                            *revision.lock().unwrap_or_else(|error| error.into_inner()) =
+                                state.revision.clone();
+                        }
+                        (state, saved, false)
+                    })
+                    .await;
+                if skipped || !saved {
+                    continue;
+                }
+                let _ = this.update(cx, |this, cx| {
+                    this.last_persisted_session = Some(state);
+                    cx.notify();
+                });
+            }
+        });
         this.persist_session(cx);
         this.register_close_persistence(window, cx);
         this.update_window_title(window, cx);
@@ -255,18 +311,22 @@ impl KiteWindow {
                 });
                 return false;
             }
-            entity.update(app, |this, cx| this.persist_session(cx));
+            entity.update(app, |this, cx| this.flush_session(cx));
             true
         });
     }
 
-    fn persist_session(&mut self, cx: &App) {
+    fn session_snapshot(&self, cx: &App) -> Option<SessionStateDto> {
         if self.files_tabs.is_empty() {
-            return;
+            return None;
         }
         let documents_tab = self.documents.read(cx).workbench_tab();
-        let mut state = SessionStateDto {
-            revision: self.session_revision.clone(),
+        Some(SessionStateDto {
+            revision: self
+                .session_revision
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone(),
             active_tab: self
                 .active_files_index
                 .min(self.files_tabs.len().saturating_sub(1)) as u32,
@@ -282,6 +342,37 @@ impl KiteWindow {
             ],
             active_workbench_tab: Some(self.active_mode.stable_id().to_string()),
             git_client_windows: self.collect_git_client_windows(cx),
+        })
+    }
+
+    /// Queue session persistence without blocking the UI thread. The writer
+    /// task serializes and coalesces snapshots, so rapid tab/disk switches
+    /// never compete on revisions or perform `fsync` in an input handler.
+    fn persist_session(&mut self, cx: &App) {
+        if self.session_save_stopped.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(state) = self.session_snapshot(cx) else {
+            return;
+        };
+        // Compare with the latest *queued* snapshot rather than only the last
+        // completed save: if B is in flight and the UI returns to A, A must be
+        // queued again so the worker does not finish with stale B persisted.
+        if self
+            .last_scheduled_session
+            .as_ref()
+            .is_some_and(|previous| session_state_equal(previous, &state))
+        {
+            return;
+        }
+        self.last_scheduled_session = Some(state.clone());
+        let _ = self.session_save_tx.unbounded_send(state);
+    }
+
+    /// Synchronously persist the final session state during window close.
+    fn flush_session(&mut self, cx: &App) {
+        let Some(mut state) = self.session_snapshot(cx) else {
+            return;
         };
         if self
             .last_persisted_session
@@ -290,9 +381,22 @@ impl KiteWindow {
         {
             return;
         }
+        self.session_save_stopped.store(true, Ordering::Release);
+        let _guard = self
+            .session_save_gate
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        state.revision = self
+            .session_revision
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
         if session::save_session(&mut state).is_ok() {
             if state.revision.is_some() {
-                self.session_revision = state.revision.clone();
+                *self
+                    .session_revision
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = state.revision.clone();
             }
             self.last_persisted_session = Some(state);
         }
@@ -569,6 +673,7 @@ impl KiteWindow {
         if index >= self.files_tabs.len() {
             return;
         }
+        kite_core::perf_trace::mark("windows.tab_switch_requested");
         self.active_files_index = index;
         self.active_mode = WorkbenchTabKind::Files;
         if let Some(entry) = self.files_tabs.get(index) {
@@ -581,6 +686,7 @@ impl KiteWindow {
         self.focus_active(window, cx);
         self.update_window_title(window, cx);
         self.persist_session(cx);
+        kite_core::perf_trace::mark("windows.tab_switch_ready");
         cx.notify();
     }
 

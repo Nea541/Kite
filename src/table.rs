@@ -79,6 +79,10 @@ impl FileTableDelegate {
         self.git_available
     }
 
+    pub fn svn_available(&self) -> bool {
+        self.svn_available
+    }
+
     pub fn apply_vcs_statuses(
         &mut self,
         view_root: &std::path::Path,

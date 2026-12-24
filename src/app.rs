@@ -3,8 +3,8 @@ use std::collections::{BTreeSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::actions::*;
@@ -506,7 +506,7 @@ enum ColumnDisplayRow {
         count: usize,
         collapsed: bool,
     },
-    Entry(FileEntry),
+    Entry(usize),
 }
 
 #[derive(Clone)]
@@ -562,6 +562,8 @@ struct ColumnPane {
     directory_entries: Vec<FileEntry>,
     search_entries: Option<Vec<FileEntry>>,
     entries: Vec<FileEntry>,
+    display_rows: Vec<ColumnDisplayRow>,
+    max_name_width: OnceLock<f32>,
     selected_path: Option<PathBuf>,
     selected_paths: Vec<PathBuf>,
     selection_anchor_path: Option<PathBuf>,
@@ -597,6 +599,8 @@ impl ColumnPane {
             directory_entries,
             search_entries: None,
             entries: Vec::new(),
+            display_rows: Vec::new(),
+            max_name_width: OnceLock::new(),
             selected_path: None,
             selected_paths: Vec::new(),
             selection_anchor_path: None,
@@ -635,6 +639,8 @@ impl ColumnPane {
             sort_entries(&mut entries, self.sort);
         }
         self.entries = entries;
+        self.max_name_width = OnceLock::new();
+        self.rebuild_display_rows();
         self.selected_paths.retain(|selected| {
             self.entries
                 .iter()
@@ -688,32 +694,27 @@ impl ColumnPane {
     }
 
     fn select_range_to(&mut self, path: PathBuf) {
-        let visible_entries = self
-            .display_rows()
-            .into_iter()
+        let visible_indices = self
+            .display_rows
+            .iter()
             .filter_map(|row| match row {
-                ColumnDisplayRow::Entry(entry) => Some(entry.path),
+                ColumnDisplayRow::Entry(index) => Some(*index),
                 ColumnDisplayRow::Group { .. } => None,
             })
             .collect::<Vec<_>>();
+        let position_of = |candidate: &Path| {
+            visible_indices.iter().position(|index| {
+                self.entries
+                    .get(*index)
+                    .is_some_and(|entry| same_path(&entry.path, candidate))
+            })
+        };
         let anchor = self
             .selection_anchor_path
-            .as_ref()
-            .and_then(|anchor| {
-                visible_entries
-                    .iter()
-                    .position(|path| same_path(path, anchor))
-            })
-            .or_else(|| {
-                self.selected_path.as_ref().and_then(|selected| {
-                    visible_entries
-                        .iter()
-                        .position(|path| same_path(path, selected))
-                })
-            });
-        let target = visible_entries
-            .iter()
-            .position(|candidate| same_path(candidate, &path));
+            .as_deref()
+            .and_then(position_of)
+            .or_else(|| self.selected_path.as_deref().and_then(position_of));
+        let target = position_of(&path);
         let (Some(anchor), Some(target)) = (anchor, target) else {
             self.set_single_selection(path);
             return;
@@ -723,7 +724,10 @@ impl ColumnPane {
         } else {
             target..=anchor
         };
-        self.selected_paths = visible_entries[range].to_vec();
+        self.selected_paths = visible_indices[range]
+            .iter()
+            .filter_map(|index| self.entries.get(*index).map(|entry| entry.path.clone()))
+            .collect();
         self.selected_path = Some(path.clone());
         if self.selection_anchor_path.is_none() {
             self.selection_anchor_path = Some(path);
@@ -756,18 +760,6 @@ impl ColumnPane {
         self.refresh_view();
     }
 
-    fn set_directory_entries(&mut self, entries: Vec<FileEntry>, skipped: usize) {
-        self.directory_entries = entries;
-        self.search_entries = None;
-        self.search_query = None;
-        self.search_truncated = false;
-        self.search_preview = false;
-        self.pre_search_selection = None;
-        self.skipped = skipped;
-        self.loading = false;
-        self.refresh_view();
-    }
-
     fn apply_directory_refresh(&mut self, refreshed: ColumnPane) -> bool {
         let changed = self.directory_entries != refreshed.directory_entries
             || self.skipped != refreshed.skipped
@@ -784,6 +776,31 @@ impl ColumnPane {
         self.loading = false;
         self.refresh_view();
         true
+    }
+
+    fn apply_vcs_snapshot(
+        &mut self,
+        view_root: &Path,
+        snapshot: &crate::windows_capability_ui::VcsStatusSnapshot,
+    ) {
+        if !snapshot.git_available()
+            && !snapshot.svn_available()
+            && !self.git_available
+            && !self.svn_available
+        {
+            return;
+        }
+        apply_vcs_statuses(&mut self.directory_entries, view_root, snapshot);
+        apply_vcs_statuses(&mut self.entries, view_root, snapshot);
+        if let Some(search_entries) = self.search_entries.as_mut() {
+            apply_vcs_statuses(search_entries, view_root, snapshot);
+        }
+        self.git_available = snapshot.git_available();
+        self.svn_available = snapshot.svn_available();
+        if self.sort.key == SortKey::Vcs && self.search_entries.is_none() {
+            sort_entries(&mut self.entries, self.sort);
+            self.rebuild_display_rows();
+        }
     }
 
     fn set_search_results(&mut self, query: String, entries: Vec<FileEntry>, truncated: bool) {
@@ -808,6 +825,13 @@ impl ColumnPane {
 
     fn clear_search_results(&mut self) {
         let was_searching = self.search_entries.is_some();
+        if !was_searching
+            && self.search_query.is_none()
+            && !self.search_truncated
+            && !self.search_preview
+        {
+            return;
+        }
         self.search_entries = None;
         self.search_query = None;
         self.search_truncated = false;
@@ -836,57 +860,58 @@ impl ColumnPane {
     #[cfg(test)]
     fn first_search_row_index(&self) -> Option<usize> {
         let first_match = self.entries.first()?.path.as_path();
-        self.display_rows().iter().position(|row| match row {
-            ColumnDisplayRow::Entry(entry) => same_path(&entry.path, first_match),
+        self.display_rows.iter().position(|row| match row {
+            ColumnDisplayRow::Entry(index) => self
+                .entries
+                .get(*index)
+                .is_some_and(|entry| same_path(&entry.path, first_match)),
             ColumnDisplayRow::Group { .. } => false,
         })
     }
 
-    fn display_rows(&self) -> Vec<ColumnDisplayRow> {
+    fn rebuild_display_rows(&mut self) {
         if self.group == ColumnGroup::None {
-            return self
-                .entries
-                .iter()
-                .cloned()
+            self.display_rows = (0..self.entries.len())
                 .map(ColumnDisplayRow::Entry)
                 .collect();
+            return;
         }
 
         let now = SystemTime::now();
-        let mut groups = std::collections::BTreeMap::<(u8, String), Vec<FileEntry>>::new();
-        for entry in &self.entries {
+        let mut groups = std::collections::BTreeMap::<(u8, String), Vec<usize>>::new();
+        for (index, entry) in self.entries.iter().enumerate() {
             let (rank, label) = self.group_key(entry, now);
-            groups.entry((rank, label)).or_default().push(entry.clone());
+            groups.entry((rank, label)).or_default().push(index);
         }
 
         let mut rows = Vec::new();
-        for ((_, label), mut entries) in groups {
-            // Search results arrive ranked; keep that order inside each group.
-            if self.search_entries.is_none() {
-                sort_entries(&mut entries, self.sort);
-            }
+        for ((_, label), indices) in groups {
             let collapsed = self.collapsed_groups.contains(&label);
             rows.push(ColumnDisplayRow::Group {
                 label: SharedString::from(label),
-                count: entries.len(),
+                count: indices.len(),
                 collapsed,
             });
             if !collapsed {
-                rows.extend(entries.into_iter().map(ColumnDisplayRow::Entry));
+                rows.extend(indices.into_iter().map(ColumnDisplayRow::Entry));
             }
         }
-        rows
+        self.display_rows = rows;
+    }
+
+    fn display_rows(&self) -> &[ColumnDisplayRow] {
+        &self.display_rows
     }
 
     fn visible_row_count(&self) -> usize {
-        self.display_rows().len()
+        self.display_rows.len()
     }
 
     fn entry_at_visible_row(&self, row: usize) -> Option<FileEntry> {
-        self.display_rows().get(row).and_then(|row| match row {
-            ColumnDisplayRow::Entry(entry) => Some(entry.clone()),
+        match self.display_rows.get(row)? {
+            ColumnDisplayRow::Entry(index) => self.entries.get(*index).cloned(),
             ColumnDisplayRow::Group { .. } => None,
-        })
+        }
     }
 
     fn view_rule(&self) -> ColumnViewRule {
@@ -900,36 +925,35 @@ impl ColumnPane {
     fn toggle_group_collapse(&mut self, label: &str) {
         if !self.collapsed_groups.remove(label) {
             self.collapsed_groups.insert(label.to_string());
-            self.prune_selection_to_visible_rows();
         }
+        self.rebuild_display_rows();
+        self.prune_selection_to_visible_rows();
     }
 
     fn prune_selection_to_visible_rows(&mut self) {
-        let visible_paths = self
-            .display_rows()
-            .into_iter()
-            .filter_map(|row| match row {
-                ColumnDisplayRow::Entry(entry) => Some(entry.path),
-                ColumnDisplayRow::Group { .. } => None,
+        let is_visible = |selected: &Path| {
+            self.display_rows.iter().any(|row| match row {
+                ColumnDisplayRow::Entry(index) => self
+                    .entries
+                    .get(*index)
+                    .is_some_and(|entry| same_path(&entry.path, selected)),
+                ColumnDisplayRow::Group { .. } => false,
             })
-            .collect::<Vec<_>>();
-        self.selected_paths.retain(|selected| {
-            visible_paths
-                .iter()
-                .any(|visible| same_path(visible, selected))
-        });
-        if self.selected_path.as_ref().is_some_and(|selected| {
-            !visible_paths
-                .iter()
-                .any(|visible| same_path(visible, selected))
-        }) {
+        };
+        self.selected_paths
+            .retain(|selected| is_visible(selected.as_path()));
+        if self
+            .selected_path
+            .as_ref()
+            .is_some_and(|selected| !is_visible(selected.as_path()))
+        {
             self.selected_path = None;
         }
-        if self.selection_anchor_path.as_ref().is_some_and(|selected| {
-            !visible_paths
-                .iter()
-                .any(|visible| same_path(visible, selected))
-        }) {
+        if self
+            .selection_anchor_path
+            .as_ref()
+            .is_some_and(|selected| !is_visible(selected.as_path()))
+        {
             self.selection_anchor_path = None;
         }
         if self.selected_path.is_none() {
@@ -2487,6 +2511,7 @@ impl KiteApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        kite_core::perf_trace::mark("windows.directory_load_requested");
         self.close_column_search(window, cx);
         self.pending_file_selection = pending_file_selection;
         self.pending_file_selection_opens = open_pending_file;
@@ -2506,11 +2531,11 @@ impl KiteApp {
         self.search_truncated = false;
         self.address_editing = false;
         self.search_visible = false;
-        self.table.update(cx, |state, cx| {
-            state.delegate_mut().set_loading(true);
-            state.refresh(cx);
-            cx.notify();
-        });
+        if self.view_mode == ViewMode::List {
+            self.table.update(cx, |state, _| {
+                state.delegate_mut().set_loading(true);
+            });
+        }
         cx.notify();
 
         self._load_task = cx.spawn_in(window, async move |this, cx| {
@@ -2522,57 +2547,62 @@ impl KiteApp {
                 if this.load_generation != generation {
                     return;
                 }
+                kite_core::perf_trace::mark("windows.directory_snapshot_applied");
                 this.loading = false;
                 let pending_file_selection = this.pending_file_selection.take();
                 let open_pending_file = this.pending_file_selection_opens;
-                this.table.update(cx, |state, cx| {
-                    state.delegate_mut().set_loading(false);
-                    cx.notify();
-                });
+                let column_mode = this.view_mode == ViewMode::Columns;
 
                 match result {
                     Ok(snapshot) => {
-                        let column_entries =
-                            (this.view_mode == ViewMode::Columns).then(|| snapshot.entries.clone());
-                        let column_skipped = snapshot.skipped;
-                        this.apply_history(snapshot.path.clone(), intent);
-                        this.current_dir = snapshot.path.clone();
+                        let skipped = snapshot.skipped;
+                        let loaded_path = snapshot.path.clone();
+                        this.apply_history(loaded_path.clone(), intent);
+                        this.current_dir = loaded_path.clone();
                         this.sync_agent_workspace_folder(cx);
-                        this.skipped = snapshot.skipped;
+                        this.skipped = skipped;
                         this.error = None;
                         this.address_editing = false;
                         this.search_visible = false;
                         this.address_input.update(cx, |input, cx| {
-                            input.set_value(path_text(&snapshot.path), window, cx);
+                            input.set_value(path_text(&loaded_path), window, cx);
                         });
                         this.search_input.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                         });
-                        let table_directory = snapshot.path.clone();
-                        this.table.update(cx, |state, cx| {
-                            state.delegate_mut().set_working_directory(table_directory);
-                            state.delegate_mut().replace_entries(snapshot.entries, None);
-                            state.clear_selection(cx);
-                            state.refresh(cx);
-                            cx.notify();
-                        });
-                        if this.view_mode == ViewMode::Columns
-                            && let Some(entries) = column_entries
-                        {
+                        if column_mode {
+                            let table_directory = loaded_path.clone();
+                            this.table.update(cx, |state, _| {
+                                state.delegate_mut().set_loading(false);
+                                state.delegate_mut().set_working_directory(table_directory);
+                            });
+                            let pending_file =
+                                pending_file_selection.map(|path| (path, open_pending_file));
                             this.update_columns_for_loaded_path(
-                                this.current_dir.clone(),
-                                entries,
-                                column_skipped,
+                                loaded_path,
+                                snapshot.entries,
+                                skipped,
+                                pending_file,
+                                window,
                                 cx,
                             );
+                        } else {
+                            this.table.update(cx, |state, cx| {
+                                state.delegate_mut().set_loading(false);
+                                state.delegate_mut().set_working_directory(loaded_path);
+                                state.delegate_mut().replace_entries(snapshot.entries, None);
+                                state.clear_selection(cx);
+                                state.refresh(cx);
+                                cx.notify();
+                            });
+                            if let Some(path) = pending_file_selection.as_deref()
+                                && this.select_loaded_file(path, cx)
+                                && open_pending_file
+                            {
+                                this.open_path(path.to_path_buf(), window, cx);
+                            }
+                            this.refresh_vcs_statuses(this.current_dir.clone(), cx);
                         }
-                        if let Some(path) = pending_file_selection.as_deref()
-                            && this.select_loaded_file(path, cx)
-                            && open_pending_file
-                        {
-                            this.open_path(path.to_path_buf(), window, cx);
-                        }
-                        this.refresh_vcs_statuses(this.current_dir.clone(), cx);
                         this.path_bar_scroll_pending = true;
                         if initial_load {
                             kite_core::perf_trace::mark_once("windows.first_directory_loaded");
@@ -2580,15 +2610,23 @@ impl KiteApp {
                     }
                     Err(error) => {
                         this.error = Some(error.into());
-                        this.table.update(cx, |state, cx| {
-                            state.refresh(cx);
-                            cx.notify();
-                        });
+                        if column_mode {
+                            this.table.update(cx, |state, _| {
+                                state.delegate_mut().set_loading(false);
+                            });
+                        } else {
+                            this.table.update(cx, |state, cx| {
+                                state.delegate_mut().set_loading(false);
+                                state.refresh(cx);
+                                cx.notify();
+                            });
+                        }
                     }
                 }
                 cx.notify();
             });
         });
+        kite_core::perf_trace::mark("windows.directory_load_scheduled");
     }
 
     fn apply_history(&mut self, path: PathBuf, intent: NavigationIntent) {
@@ -2681,14 +2719,13 @@ impl KiteApp {
         self.close_column_search(window, cx);
         self.clear_column_preview();
         self.pending_file_selection = None;
-        let Some((entries, skipped)) = self
+        let Some((path, skipped)) = self
             .column_panes
             .get(column)
-            .map(|pane| (pane.directory_entries.clone(), pane.skipped))
+            .map(|pane| (pane.path.clone(), pane.skipped))
         else {
             return;
         };
-        let path = self.column_panes[column].path.clone();
 
         self.cancel_search();
         self.invalidate_vcs();
@@ -2713,16 +2750,15 @@ impl KiteApp {
         self.search_input.update(cx, |input, cx| {
             input.set_value("", window, cx);
         });
-        self.table.update(cx, |state, cx| {
+        // Columns mode renders from `column_panes`; avoid rebuilding the hidden
+        // table here. A later switch to list mode reloads it asynchronously.
+        self.table.update(cx, |state, _| {
             state.delegate_mut().set_loading(false);
             state.delegate_mut().set_working_directory(table_directory);
-            state.delegate_mut().replace_entries(entries, None);
-            state.clear_selection(cx);
-            state.refresh(cx);
-            cx.notify();
         });
 
         self.column_panes.truncate(column + 1);
+        self.sync_directory_watchers();
         for index in 0..self.column_panes.len().saturating_sub(1) {
             let child_path = self.column_panes[index + 1].path.clone();
             self.column_panes[index].set_single_selection(child_path);
@@ -3303,23 +3339,23 @@ impl KiteApp {
                     return;
                 }
                 this.git_head = git_head;
-                this.table.update(cx, |state, cx| {
-                    state.delegate_mut().apply_vcs_statuses(&root, &snapshot);
-                    state.refresh(cx);
-                    cx.notify();
-                });
+                let table_needs_vcs = this.table.read(cx).delegate().git_available()
+                    || this.table.read(cx).delegate().svn_available();
+                if (this.view_mode != ViewMode::Columns || this.active_search.is_some())
+                    && (snapshot.git_available() || snapshot.svn_available() || table_needs_vcs)
+                {
+                    this.table.update(cx, |state, cx| {
+                        state.delegate_mut().apply_vcs_statuses(&root, &snapshot);
+                        state.refresh(cx);
+                        cx.notify();
+                    });
+                }
                 if let Some(pane) = this
                     .column_panes
                     .iter_mut()
                     .find(|pane| same_path(&pane.path, &root))
                 {
-                    apply_vcs_statuses(&mut pane.directory_entries, &root, &snapshot);
-                    if let Some(search_entries) = pane.search_entries.as_mut() {
-                        apply_vcs_statuses(search_entries, &root, &snapshot);
-                    }
-                    pane.git_available = snapshot.git_available();
-                    pane.svn_available = snapshot.svn_available();
-                    pane.refresh_view();
+                    pane.apply_vcs_snapshot(&root, &snapshot);
                 }
                 cx.notify();
             });
@@ -3339,15 +3375,9 @@ impl KiteApp {
         self._column_refresh_task = Task::ready(());
         let generation = self.column_generation;
         let chain = column_chain(&root);
-        let preferences = ui_preferences::load_ui_preferences();
-        let rules = chain
-            .iter()
-            .map(|path| preferences.column_view_rule(path))
-            .collect::<Vec<_>>();
         self.column_panes = chain
             .iter()
-            .zip(rules.iter())
-            .map(|(path, rule)| {
+            .map(|path| {
                 ColumnPane::new(
                     path.clone(),
                     Vec::new(),
@@ -3355,7 +3385,7 @@ impl KiteApp {
                     true,
                     false,
                     false,
-                    rule.clone(),
+                    ColumnViewRule::default(),
                 )
             })
             .collect();
@@ -3365,12 +3395,13 @@ impl KiteApp {
         self.path_bar_scroll_pending = true;
         cx.notify();
 
-        let load_paths = chain.into_iter().zip(rules).collect::<Vec<_>>();
         self._column_task = cx.spawn(async move |this, cx| {
             let panes = cx
                 .background_spawn(async move {
-                    let mut panes = Vec::with_capacity(load_paths.len());
-                    for (path, rule) in load_paths {
+                    let preferences = ui_preferences::load_ui_preferences();
+                    let mut panes = Vec::with_capacity(chain.len());
+                    for path in chain {
+                        let rule = preferences.column_view_rule(&path);
                         panes.push(load_column_pane(path, rule));
                     }
                     panes
@@ -3399,6 +3430,8 @@ impl KiteApp {
         root: PathBuf,
         entries: Vec<FileEntry>,
         skipped: usize,
+        pending_file: Option<(PathBuf, bool)>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.column_generation = self.column_generation.wrapping_add(1);
@@ -3411,29 +3444,19 @@ impl KiteApp {
         let git_available = inherited.is_some_and(|pane| pane.git_available);
         let svn_available = inherited.is_some_and(|pane| pane.svn_available);
         let final_index = chain.len() - 1;
-        let mut entries = Some(entries);
-        let mut panes = self.column_panes[..common].to_vec();
-        let preferences = ui_preferences::load_ui_preferences();
 
+        self.column_panes.truncate(common);
         for (index, path) in chain.iter().enumerate().skip(common) {
-            let ready_entries = (index == final_index).then(|| entries.take().unwrap_or_default());
-            panes.push(ColumnPane::new(
+            self.column_panes.push(ColumnPane::new(
                 path.clone(),
-                ready_entries.unwrap_or_default(),
-                if index == final_index { skipped } else { 0 },
+                Vec::new(),
+                0,
                 index != final_index,
                 git_available,
                 svn_available,
-                preferences.column_view_rule(path),
+                ColumnViewRule::default(),
             ));
         }
-        if let Some(entries) = entries
-            && let Some(last) = panes.get_mut(final_index)
-        {
-            last.set_directory_entries(entries, skipped);
-        }
-
-        self.column_panes = panes;
         self.sync_directory_watchers();
         for index in 0..self.column_panes.len().saturating_sub(1) {
             let child_path = self.column_panes[index + 1].path.clone();
@@ -3446,42 +3469,67 @@ impl KiteApp {
         self.column_scroll_pending = true;
         self.path_bar_scroll_pending = true;
 
+        let final_path = chain[final_index].clone();
         let load_paths = (common..final_index)
-            .map(|index| {
-                let path = chain[index].clone();
-                let rule = preferences.column_view_rule(&path);
-                (index, path, rule)
-            })
+            .map(|index| (index, chain[index].clone()))
             .collect::<Vec<_>>();
-        if load_paths.is_empty() {
-            self._column_task = Task::ready(());
-        } else {
-            self._column_task = cx.spawn(async move |this, cx| {
-                let loaded = cx
-                    .background_spawn(async move {
-                        load_paths
-                            .into_iter()
-                            .map(|(index, path, rule)| (index, load_column_pane(path, rule)))
-                            .collect::<Vec<_>>()
-                    })
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.column_generation != generation {
-                        return;
+        self._column_task = cx.spawn_in(window, async move |this, cx| {
+            let (final_pane, loaded) = cx
+                .background_spawn(async move {
+                    let preferences = ui_preferences::load_ui_preferences();
+                    let final_rule = preferences.column_view_rule(&final_path);
+                    let final_pane = ColumnPane::new(
+                        final_path,
+                        entries,
+                        skipped,
+                        false,
+                        git_available,
+                        svn_available,
+                        final_rule,
+                    );
+                    let loaded = load_paths
+                        .into_iter()
+                        .map(|(index, path)| {
+                            let rule = preferences.column_view_rule(&path);
+                            (index, load_column_pane(path, rule))
+                        })
+                        .collect::<Vec<_>>();
+                    (final_pane, loaded)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.column_generation != generation {
+                    return;
+                }
+                for (index, pane) in loaded {
+                    if let Some(slot) = this.column_panes.get_mut(index) {
+                        *slot = pane;
                     }
-                    for (index, pane) in loaded {
-                        if let Some(slot) = this.column_panes.get_mut(index) {
-                            *slot = pane;
-                        }
-                    }
-                    for index in 0..this.column_panes.len().saturating_sub(1) {
-                        let child_path = this.column_panes[index + 1].path.clone();
-                        this.column_panes[index].set_single_selection(child_path);
-                    }
-                    cx.notify();
-                });
+                }
+                if let Some(slot) = this.column_panes.get_mut(final_index) {
+                    *slot = final_pane;
+                }
+                this.sync_directory_watchers();
+                for index in 0..this.column_panes.len().saturating_sub(1) {
+                    let child_path = this.column_panes[index + 1].path.clone();
+                    this.column_panes[index].set_single_selection(child_path);
+                }
+                if let Some(last) = this.column_panes.last_mut() {
+                    last.clear_selection();
+                }
+                this.column_selected_path = None;
+                this.column_scroll_pending = true;
+                this.path_bar_scroll_pending = true;
+                if let Some((path, open_pending_file)) = pending_file.as_ref()
+                    && this.select_loaded_file(path, cx)
+                    && *open_pending_file
+                {
+                    this.open_path(path.clone(), window, cx);
+                }
+                this.refresh_vcs_statuses(this.current_dir.clone(), cx);
+                cx.notify();
             });
-        }
+        });
         cx.notify();
     }
 
@@ -3496,6 +3544,19 @@ impl KiteApp {
         self.invalidate_columns();
         self.sync_directory_watchers();
         if self.active_search.is_none() {
+            self.table.update(cx, |state, cx| {
+                state.delegate_mut().clear_entries();
+                state.clear_selection(cx);
+                state.refresh(cx);
+                cx.notify();
+            });
+            self.request_load(
+                self.current_dir.clone(),
+                NavigationIntent::Refresh,
+                window,
+                cx,
+            );
+        } else {
             self.refresh_vcs_statuses(self.current_dir.clone(), cx);
         }
         cx.notify();
@@ -4957,17 +5018,19 @@ impl KiteApp {
             let Some(column) = self.column_panes.len().checked_sub(1) else {
                 return false;
             };
-            let Some(row) = self.column_panes[column]
-                .display_rows()
-                .iter()
-                .position(|row| {
+            let Some(row) = ({
+                let pane = &self.column_panes[column];
+                pane.display_rows().iter().position(|row| {
                     matches!(
                         row,
-                        ColumnDisplayRow::Entry(entry)
-                            if same_path(&entry.path, path)
+                        ColumnDisplayRow::Entry(index)
+                            if pane
+                                .entries
+                                .get(*index)
+                                .is_some_and(|entry| same_path(&entry.path, path))
                     )
                 })
-            else {
+            }) else {
                 return false;
             };
             self.select_column_entry(column, row, cx);
@@ -8878,9 +8941,11 @@ impl KiteApp {
             preferred_width: self.preferred_column_width,
         };
         let column_width = if details_visible {
-            detailed_column_width(
-                &pane.entries,
-                window,
+            let name_width = *pane
+                .max_name_width
+                .get_or_init(|| max_entry_name_width(&pane.entries, window));
+            detailed_column_width_for_name_width(
+                name_width,
                 layout.show_date_column,
                 layout.show_kind_column,
                 layout.show_size_column,
@@ -9459,12 +9524,7 @@ impl KiteApp {
         let git_available = pane.git_available;
         let svn_available = pane.svn_available;
         let agent_available = self.agent_available();
-        let selected_paths = pane
-            .entries
-            .iter()
-            .filter(|entry| pane.is_selected(&entry.path))
-            .map(|entry| entry.path.clone())
-            .collect::<Vec<_>>();
+        let selected_paths = pane.selected_paths.clone();
         let accent = cx.theme().accent;
         let selection_focused = window.is_window_active();
         let selected_bg = crate::gpui_theme::selected_row_bg(cx, selection_focused);
@@ -9516,7 +9576,12 @@ impl KiteApp {
                     );
                     continue;
                 }
-                ColumnDisplayRow::Entry(entry) => entry.clone(),
+                ColumnDisplayRow::Entry(index) => {
+                    let Some(entry) = pane.entries.get(*index) else {
+                        continue;
+                    };
+                    entry.clone()
+                }
             };
             let selected = pane.is_selected(&entry.path);
             let metadata_color = if selected { selected_metadata } else { muted };
@@ -11851,39 +11916,32 @@ fn column_strip_layout(column_count: usize) -> (usize, Option<(usize, usize)>) {
     }
 }
 
-fn detailed_column_width(
-    entries: &[FileEntry],
-    window: &Window,
-    show_date_column: bool,
-    show_kind_column: bool,
-    show_size_column: bool,
-    preferred_width: u16,
-) -> f32 {
+fn max_entry_name_width(entries: &[FileEntry], window: &Window) -> f32 {
     let text_style = window.text_style();
     let text_system = window.text_system();
     let font_id = text_system.resolve_font(&text_style.font());
     let font_size = px(14.);
-    let max_name_width = entries
-        .iter()
-        .map(|entry| {
-            entry
-                .name
-                .chars()
-                .map(|character| {
+    let mut character_widths = std::collections::HashMap::<char, f32>::new();
+    let width_limit = (DETAILED_COLUMN_MAX_WIDTH - DETAILED_COLUMN_NAME_OVERHEAD).max(0.0);
+    let mut max_width = 0.0_f32;
+    for entry in entries {
+        let width = entry
+            .name
+            .chars()
+            .map(|character| {
+                *character_widths.entry(character).or_insert_with(|| {
                     text_system
                         .layout_width(font_id, font_size, character)
                         .as_f32()
                 })
-                .sum::<f32>()
-        })
-        .fold(0.0, f32::max);
-    detailed_column_width_for_name_width(
-        max_name_width,
-        show_date_column,
-        show_kind_column,
-        show_size_column,
-        preferred_width,
-    )
+            })
+            .sum::<f32>();
+        max_width = max_width.max(width);
+        if max_width >= width_limit {
+            return width_limit;
+        }
+    }
+    max_width
 }
 
 fn detailed_column_width_for_name_width(
@@ -13555,7 +13613,11 @@ mod path_bar_tests {
         )));
         assert!(!collapsed_rows.iter().any(|row| matches!(
             row,
-            ColumnDisplayRow::Entry(entry) if entry.name == "photo.png"
+            ColumnDisplayRow::Entry(index)
+                if column
+                    .entries
+                    .get(*index)
+                    .is_some_and(|entry| entry.name == "photo.png")
         )));
     }
 
@@ -14181,11 +14243,19 @@ mod column_search_tests {
         ));
         assert!(matches!(
             &rows[1],
-            ColumnDisplayRow::Entry(entry) if entry.name == "targeting.md"
+            ColumnDisplayRow::Entry(index)
+                if column
+                    .entries
+                    .get(*index)
+                    .is_some_and(|entry| entry.name == "targeting.md")
         ));
         assert!(matches!(
             &rows[2],
-            ColumnDisplayRow::Entry(entry) if entry.name == "my-target.md"
+            ColumnDisplayRow::Entry(index)
+                if column
+                    .entries
+                    .get(*index)
+                    .is_some_and(|entry| entry.name == "my-target.md")
         ));
         assert_eq!(column.first_search_row_index(), Some(4));
 

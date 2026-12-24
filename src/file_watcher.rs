@@ -1,7 +1,8 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fs::OpenOptions;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -169,62 +170,99 @@ impl Drop for Coalescer {
     }
 }
 
+enum WatcherCommand {
+    SetPaths(Vec<PathBuf>),
+    Shutdown,
+}
+
+/// Owns the platform watcher on a dedicated worker thread. Path probing,
+/// canonicalization, and watch registration can touch slow network or removable
+/// volumes, so UI callers only enqueue a reconciliation request.
 pub struct DirectoryWatcher {
-    watcher: RecommendedWatcher,
+    commands: Sender<WatcherCommand>,
+    watched_paths: Arc<Mutex<BTreeSet<PathBuf>>>,
+    worker: Option<JoinHandle<()>>,
     _coalescer: Coalescer,
-    watched_paths: BTreeSet<PathBuf>,
 }
 
 impl DirectoryWatcher {
     pub fn new(on_change: impl FnMut(Vec<PathBuf>) + Send + 'static) -> Result<Self, String> {
         let (coalescer, shared) = Coalescer::new(on_change)?;
-        let watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-            let Ok(event) = result else {
-                return;
-            };
-            if matches!(event.kind, EventKind::Access(_)) {
-                return;
-            }
-            shared.accept(event.paths);
-        })
-        .map_err(|error| format!("cannot start directory watcher: {error}"))?;
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+        let (commands, command_rx) = mpsc::channel::<WatcherCommand>();
+        let watched_paths = Arc::new(Mutex::new(BTreeSet::new()));
+        let worker_watched = Arc::clone(&watched_paths);
 
-        Ok(Self {
-            watcher,
-            _coalescer: coalescer,
-            watched_paths: BTreeSet::new(),
-        })
+        let worker = thread::Builder::new()
+            .name("kite-directory-watch-config".to_string())
+            .spawn(move || {
+                let watcher =
+                    notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+                        let Ok(event) = result else {
+                            return;
+                        };
+                        if matches!(event.kind, EventKind::Access(_)) {
+                            return;
+                        }
+                        shared.accept(event.paths);
+                    });
+                let mut watcher = match watcher {
+                    Ok(watcher) => {
+                        let _ = ready_tx.send(Ok(()));
+                        watcher
+                    }
+                    Err(error) => {
+                        let _ =
+                            ready_tx.send(Err(format!("cannot start directory watcher: {error}")));
+                        return;
+                    }
+                };
+                let mut registered = BTreeSet::new();
+                while let Ok(mut command) = command_rx.recv() {
+                    while let Ok(next) = command_rx.try_recv() {
+                        match next {
+                            WatcherCommand::Shutdown => {
+                                command = WatcherCommand::Shutdown;
+                                break;
+                            }
+                            WatcherCommand::SetPaths(_) => command = next,
+                        }
+                    }
+                    match command {
+                        WatcherCommand::SetPaths(paths) => {
+                            reconcile_paths(&mut watcher, &mut registered, paths);
+                            *worker_watched
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner()) = registered.clone();
+                        }
+                        WatcherCommand::Shutdown => break,
+                    }
+                }
+            })
+            .map_err(|error| format!("cannot start directory watch worker: {error}"))?;
+
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                commands,
+                watched_paths,
+                worker: Some(worker),
+                _coalescer: coalescer,
+            }),
+            Ok(Err(error)) => {
+                let _ = worker.join();
+                Err(error)
+            }
+            Err(_) => {
+                let _ = worker.join();
+                Err("directory watch worker exited during initialization".to_string())
+            }
+        }
     }
 
     pub fn set_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
-        let desired = paths
-            .into_iter()
-            .filter(|path| path.is_dir())
-            .map(|path| path.canonicalize().unwrap_or(path))
-            .collect::<BTreeSet<_>>();
-
-        let removed = self
-            .watched_paths
-            .difference(&desired)
-            .cloned()
-            .collect::<Vec<_>>();
-        for path in removed {
-            let _ = self.watcher.unwatch(&path);
-            self.watched_paths.remove(&path);
-        }
-
-        for path in desired {
-            if self.watched_paths.contains(&path) {
-                continue;
-            }
-            if self
-                .watcher
-                .watch(&path, RecursiveMode::NonRecursive)
-                .is_ok()
-            {
-                self.watched_paths.insert(path);
-            }
-        }
+        let _ = self
+            .commands
+            .send(WatcherCommand::SetPaths(paths.into_iter().collect()));
     }
 
     pub fn clear(&mut self) {
@@ -232,12 +270,53 @@ impl DirectoryWatcher {
     }
 
     pub fn rearm_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
-        self.clear();
         self.set_paths(paths);
     }
 
-    pub fn watched_paths(&self) -> impl Iterator<Item = &Path> {
-        self.watched_paths.iter().map(PathBuf::as_path)
+    pub fn watched_paths(&self) -> impl Iterator<Item = PathBuf> {
+        self.watched_paths
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+}
+
+impl Drop for DirectoryWatcher {
+    fn drop(&mut self) {
+        let _ = self.commands.send(WatcherCommand::Shutdown);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn reconcile_paths(
+    watcher: &mut RecommendedWatcher,
+    registered: &mut BTreeSet<PathBuf>,
+    paths: Vec<PathBuf>,
+) {
+    let desired = paths
+        .into_iter()
+        .filter(|path| path.is_dir())
+        .map(|path| path.canonicalize().unwrap_or(path))
+        .collect::<BTreeSet<_>>();
+
+    let removed = registered.difference(&desired).cloned().collect::<Vec<_>>();
+    for path in removed {
+        let _ = watcher.unwatch(&path);
+        registered.remove(&path);
+    }
+
+    for path in desired {
+        if registered.contains(&path) {
+            continue;
+        }
+        if watcher.watch(&path, RecursiveMode::NonRecursive).is_ok() {
+            registered.insert(path);
+        }
     }
 }
 
@@ -252,10 +331,24 @@ fn unique_paths(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
     use std::sync::mpsc;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
+
+    fn wait_until_watched(watcher: &DirectoryWatcher, directory: &Path) {
+        let expected = directory
+            .canonicalize()
+            .unwrap_or_else(|_| directory.to_path_buf());
+        for _ in 0..200 {
+            if watcher.watched_paths().any(|path| path == expected) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("directory watcher did not register {}", expected.display());
+    }
 
     fn temporary_directory(label: &str) -> PathBuf {
         let unique = SystemTime::now()
@@ -279,6 +372,7 @@ mod tests {
         })
         .expect("create directory watcher");
         watcher.set_paths([directory.clone()]);
+        wait_until_watched(&watcher, &directory);
         fs::write(directory.join("created.txt"), b"created").expect("create watched file");
 
         let changed = receiver.recv_timeout(Duration::from_secs(5)).is_ok();
@@ -325,6 +419,7 @@ mod tests {
         })
         .expect("create directory watcher");
         watcher.set_paths([directory.clone()]);
+        wait_until_watched(&watcher, &directory);
         std::thread::sleep(Duration::from_millis(200));
         while receiver.try_recv().is_ok() {}
 
