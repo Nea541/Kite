@@ -569,6 +569,7 @@ pub(crate) struct SettingsWindow {
     update_state: SettingsUpdateState,
     status: Option<SharedString>,
     agent_config: AgentProfileSnapshot,
+    agent_loaded: bool,
     agent_diagnostics: AgentDiagnostics,
     agent_warning: Option<SharedString>,
     agent_message: Option<SharedString>,
@@ -577,10 +578,10 @@ pub(crate) struct SettingsWindow {
     agent_tests: BTreeMap<String, AgentConnectionResult>,
     agent_testing_id: Option<String>,
     _agent_test_task: Task<()>,
-    update_route_input: Entity<InputState>,
+    update_route_input: Option<Entity<InputState>>,
     allow_close: bool,
     _update_subscription: Subscription,
-    _update_route_subscription: Subscription,
+    _update_route_subscription: Option<Subscription>,
 }
 
 impl SettingsWindow {
@@ -593,20 +594,37 @@ impl SettingsWindow {
         // The main app is mutably leased while its click handler opens this window.
         // Use the caller's snapshot instead of reading the entity here.
         let preferences = ui_preferences::load_ui_preferences();
-        let (agent_snapshot, load_warning) = match ui_preferences::load_agent_profiles() {
-            Ok(snapshot) => (snapshot, None),
-            Err(error) => (
+        let agent_loaded = initial_page == SettingsPage::Agent;
+        let (agent_snapshot, load_warning) = if agent_loaded {
+            match ui_preferences::load_agent_profiles() {
+                Ok(snapshot) => (snapshot, None),
+                Err(error) => (
+                    AgentProfileSnapshot {
+                        schema_version: 1,
+                        profiles: Vec::new(),
+                        default_profile_id: None,
+                        warning: None,
+                    },
+                    Some(SharedString::from(error)),
+                ),
+            }
+        } else {
+            (
                 AgentProfileSnapshot {
                     schema_version: 1,
                     profiles: Vec::new(),
                     default_profile_id: None,
                     warning: None,
                 },
-                Some(SharedString::from(error)),
-            ),
+                None,
+            )
         };
-        let agent_diagnostics = ui_preferences::load_agent_diagnostics()
-            .unwrap_or_else(|_| ui_preferences::empty_agent_diagnostics());
+        let agent_diagnostics = if agent_loaded {
+            ui_preferences::load_agent_diagnostics()
+                .unwrap_or_else(|_| ui_preferences::empty_agent_diagnostics())
+        } else {
+            ui_preferences::empty_agent_diagnostics()
+        };
         let update_state = update_center::settings_update_state(cx);
         let update_subscription =
             cx.observe_global::<update_center::UpdateCenterState>(|this, cx| {
@@ -614,29 +632,6 @@ impl SettingsWindow {
                 this.status = this.update_state.status.clone();
                 cx.notify();
             });
-        let update_route_input =
-            text_input(window, cx, "https://mirror.example.com/ 或 127.0.0.1:7890");
-        set_input_value(
-            &update_route_input,
-            &preferences.updates_download_route,
-            window,
-            cx,
-        );
-        let update_route_subscription = cx.subscribe_in(
-            &update_route_input,
-            window,
-            |this: &mut Self, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Blur | InputEvent::PressEnter { .. } => {
-                    let value = this.update_route_input.read(cx).value().trim().to_string();
-                    if this.preferences.updates_download_route != value {
-                        this.preferences.updates_download_route = value;
-                        this.save_preferences(window, cx);
-                    }
-                }
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            },
-        );
         let this = Self {
             main_app,
             page: initial_page,
@@ -644,6 +639,7 @@ impl SettingsWindow {
             status: update_state.status.clone(),
             update_state,
             agent_config: agent_snapshot.clone(),
+            agent_loaded,
             agent_diagnostics,
             agent_warning: load_warning.or_else(|| {
                 agent_snapshot
@@ -657,25 +653,17 @@ impl SettingsWindow {
             agent_tests: BTreeMap::new(),
             agent_testing_id: None,
             _agent_test_task: Task::ready(()),
-            update_route_input,
+            update_route_input: None,
             allow_close: false,
             _update_subscription: update_subscription,
-            _update_route_subscription: update_route_subscription,
+            _update_route_subscription: None,
         };
         this.install_close_guard(window, cx);
         this
     }
 
     fn save_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Background update checks persist their timestamp through Core. Keep
-        // this window's revision and that timestamp current before saving so a
-        // settings edit never fails or moves the last-check time backwards.
-        if let Ok(latest) = ui_preferences::try_load_ui_preferences() {
-            self.preferences.revision = latest.revision;
-            self.preferences.updates_last_checked_at_unix_ms =
-                latest.updates_last_checked_at_unix_ms;
-        }
-        let saved = match ui_preferences::save_ui_preferences(&mut self.preferences) {
+        let saved = match ui_preferences::save_ui_preferences_with_retry(&mut self.preferences) {
             Ok(()) => {
                 self.status = Some("设置已保存".into());
                 true
@@ -697,6 +685,34 @@ impl SettingsWindow {
         };
         crate::gpui_theme::apply_theme(mode, Some(window), cx);
         cx.notify();
+    }
+
+    fn ensure_update_route_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.update_route_input.is_some() {
+            return;
+        }
+        let input = text_input(window, cx, "镜像 URL 或 127.0.0.1:7890");
+        set_input_value(&input, &self.preferences.updates_download_route, window, cx);
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    let Some(input) = this.update_route_input.clone() else {
+                        return;
+                    };
+                    let value = input.read(cx).value().trim().to_string();
+                    if this.preferences.updates_download_route != value {
+                        this.preferences.updates_download_route = value;
+                        this.save_preferences(window, cx);
+                    }
+                }
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        );
+        self.update_route_input = Some(input);
+        self._update_route_subscription = Some(subscription);
     }
 
     fn install_close_guard(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -790,6 +806,7 @@ impl SettingsWindow {
     }
 
     fn reload_agents(&mut self) {
+        self.agent_loaded = true;
         match ui_preferences::load_agent_profiles() {
             Ok(snapshot) => {
                 self.agent_warning = snapshot
@@ -1097,7 +1114,12 @@ impl SettingsWindow {
             SettingsPage::Appearance => self.render_appearance(cx),
             SettingsPage::Layout => self.render_layout(cx),
             SettingsPage::FileHandling => self.render_file_handling(window, cx),
-            SettingsPage::Agent => self.render_agent(cx),
+            SettingsPage::Agent => {
+                if !self.agent_loaded {
+                    self.reload_agents();
+                }
+                self.render_agent(cx)
+            }
             SettingsPage::Updates => self.render_updates(window, cx),
             SettingsPage::More => self.render_more(cx),
             SettingsPage::About => self.render_about(cx),
@@ -3172,7 +3194,7 @@ impl SettingsWindow {
         )
     }
 
-    fn render_updates(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let update_in_progress = self.update_state.in_progress;
         let update_ready = self.update_state.update_ready;
         let auto_update_enabled = self.preferences.updates_auto_update;
@@ -3218,7 +3240,12 @@ impl SettingsWindow {
                 }
             }))
             .into_any_element();
-        let route_value = self.update_route_input.read(cx).value().to_string();
+        self.ensure_update_route_input(window, cx);
+        let route_input_entity = self
+            .update_route_input
+            .clone()
+            .expect("update route input is initialized");
+        let route_value = route_input_entity.read(cx).value().to_string();
         let route_notice = validate_update_route(&route_value)
             .err()
             .map(|error| (format!("下载路线无效：{error}").into(), true))
@@ -3228,7 +3255,7 @@ impl SettingsWindow {
                     .clone()
                     .map(|message| (message, self.update_state.route_is_warning))
             });
-        let route_input = Input::new(&self.update_route_input)
+        let route_input = Input::new(&route_input_entity)
             .aria_label("更新下载路线")
             .cleanable(true)
             .w(px(320.))
@@ -3262,7 +3289,7 @@ impl SettingsWindow {
             self.row(
                 "updates-auto-update",
                 "自动更新",
-                Some("启动后及每小时检查当前发布通道，自动下载并校验新版本；下载完成后在退出或空闲时自动安装，也可随时点击安装并重启。关闭后仅在手动检查时访问更新服务。"),
+                Some("启动后与每小时检查新版本，自动下载校验，并在退出或空闲时安装。关闭后仅手动检查。"),
                 auto_update,
                 cx,
             ),
@@ -3270,7 +3297,7 @@ impl SettingsWindow {
             self.row(
                 "updates-channel",
                 "更新通道",
-                Some("跟随当前构建会沿用稳定版或预览版；也可手动固定要检查的发布通道。"),
+                Some("跟随当前构建，或固定检查稳定版 / 预览版；切换后立即重新检查。"),
                 channel_choice,
                 cx,
             ),
@@ -3278,7 +3305,7 @@ impl SettingsWindow {
             self.row(
                 "updates-download-route",
                 "下载路线",
-                Some("可选；仅用于检查与下载更新。HTTPS 镜像会拼接 GitHub 地址，host:port 作为 HTTP 代理；留空直连 GitHub。"),
+                Some("仅用于更新；支持 HTTPS 镜像或 host:port HTTP 代理，留空直连 GitHub。"),
                 route_input,
                 cx,
             ),

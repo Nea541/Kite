@@ -3894,7 +3894,7 @@ final class KiteModel: ObservableObject {
         case .failure(let error):
             if manual {
                 updateStatusMessage = "Kite 更新检查失败"
-                errorMessage = error.localizedDescription
+                errorMessage = Self.friendlyUpdateError(error)
             }
         case .success(let update):
             updateRouteUsed = update.routeUsed
@@ -4037,13 +4037,37 @@ final class KiteModel: ObservableObject {
                 } else {
                     automaticUpdateDownloadFailures = 0
                     updateStatusMessage = "Kite 更新下载多次失败，可在设置中重试"
-                    errorMessage = error.localizedDescription
+                    errorMessage = Self.friendlyUpdateError(error)
                 }
             } else {
                 updateStatusMessage = "Kite 更新下载失败，可在设置中重试"
-                errorMessage = error.localizedDescription
+                errorMessage = Self.friendlyUpdateError(error)
             }
         }
+    }
+
+    private static func friendlyUpdateError(_ error: Error) -> String {
+        let message = error.localizedDescription
+        if message.contains("updater_network_unavailable")
+            || message.contains("updater_release_api_unavailable")
+            || message.contains("updater_rate_limited")
+            || message.contains("updater_transfer_interrupted") {
+            return "无法连接 GitHub 更新服务，请检查网络、下载路线或代理后重试。"
+        }
+        if message.contains("updater_timeout") {
+            return "更新操作超时，请稍后重试。"
+        }
+        if message.contains("updater_checksum_mismatch")
+            || message.contains("updater_size_mismatch")
+            || message.contains("updater_artifact_changed") {
+            return "更新包校验失败，已丢弃该文件，请重试。"
+        }
+        if message.contains("updater_release_invalid")
+            || message.contains("updater_checksum_invalid")
+            || message.contains("updater_checksum_missing") {
+            return "Kite 更新服务返回了无法识别的数据，请稍后重试。"
+        }
+        return message
     }
 
     private static let automaticUpdateDownloadMaxTries = 4
@@ -4211,7 +4235,7 @@ final class KiteModel: ObservableObject {
             return true
         } catch {
             updateStatusMessage = "Kite 更新失败，可在设置中重试"
-            errorMessage = error.localizedDescription
+            errorMessage = Self.friendlyUpdateError(error)
             return false
         }
     }

@@ -366,6 +366,40 @@ fn format_retry_delay(delay: Duration) -> String {
     }
 }
 
+fn friendly_updater_error(code: &str, message: &str) -> String {
+    match code {
+        "updater_network_unavailable"
+        | "updater_release_api_unavailable"
+        | "updater_rate_limited"
+        | "updater_transfer_interrupted" => {
+            "无法连接 GitHub 更新服务，请检查网络、下载路线或代理后重试。".to_string()
+        }
+        "updater_timeout" => "更新操作超时，请稍后重试。".to_string(),
+        "updater_cancelled" => "更新已取消。".to_string(),
+        "updater_release_invalid"
+        | "updater_checksum_invalid"
+        | "updater_checksum_missing"
+        | "updater_checksum_mismatch"
+        | "updater_size_mismatch"
+        | "updater_artifact_changed" => {
+            if code.contains("checksum") || code.contains("size") || code.contains("changed") {
+                "更新包校验失败，已丢弃该文件，请重试。".to_string()
+            } else {
+                "Kite 更新服务返回了无法识别的数据，请稍后重试。".to_string()
+            }
+        }
+        "updater_platform_unsupported" | "updater_install_unsupported" => {
+            "当前版本无法自动安装更新，请前往 Release 页面手动安装。".to_string()
+        }
+        _ if message.trim().is_empty() => "更新操作未成功，请稍后重试。".to_string(),
+        _ => message.to_string(),
+    }
+}
+
+fn update_check_error_message(error: &UiCapabilityError) -> String {
+    friendly_updater_error(&error.code, &error.message)
+}
+
 fn route_status_message(
     download_route: &str,
     route_used: Option<&UpdaterRouteUi>,
@@ -488,7 +522,7 @@ fn finish_check(
         Err(error) => {
             current.metered = false;
             current.phase = UpdatePhase::Failed {
-                message: error.to_string(),
+                message: update_check_error_message(&error),
                 details: None,
                 manual,
             };
@@ -1306,12 +1340,9 @@ fn run_updater_install(
 fn updater_operation_failure(operation: &UpdaterOperationUi) -> String {
     let message = operation
         .error_message
-        .clone()
-        .unwrap_or_else(|| "更新操作未成功".to_string());
-    match operation.error_code.as_deref() {
-        Some(code) => format!("{code}：{message}"),
-        None => message,
-    }
+        .as_deref()
+        .unwrap_or("更新操作未成功");
+    friendly_updater_error(operation.error_code.as_deref().unwrap_or_default(), message)
 }
 
 #[cfg(test)]
@@ -1393,6 +1424,19 @@ mod tests {
             Some(Duration::from_secs(60 * 60))
         );
         assert_eq!(auto_download_retry_delay(4), None);
+    }
+
+    #[test]
+    fn update_check_errors_are_actionable_instead_of_raw_protocol_codes() {
+        let network = UiCapabilityError {
+            code: "updater_network_unavailable".to_string(),
+            message: "cannot reach the fixed Kite Release source".to_string(),
+            recovery: None,
+        };
+        let message = update_check_error_message(&network);
+        assert!(message.contains("无法连接 GitHub 更新服务"));
+        assert!(!message.contains("updater_network_unavailable"));
+        assert!(!message.contains("fixed Kite Release source"));
     }
 
     #[test]

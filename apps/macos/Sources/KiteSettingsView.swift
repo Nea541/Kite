@@ -486,7 +486,7 @@ struct KiteSettingsView: View {
                 SettingsCard {
                     SettingsRow(
                         title: "自动更新",
-                        detail: "启动后及每小时检查当前发布通道，自动下载并校验新版本；下载完成后在退出或空闲时自动安装，也可随时立即重启更新。关闭后仅在手动检查时访问更新服务。"
+                        detail: "启动后与每小时检查新版本，自动下载校验，并在退出或空闲时安装。关闭后仅手动检查。"
                     ) {
                         Toggle("", isOn: autoUpdateBinding)
                             .labelsHidden()
@@ -499,7 +499,7 @@ struct KiteSettingsView: View {
 
                     SettingsRow(
                         title: "更新通道",
-                        detail: "跟随当前构建会沿用稳定版或预览版；也可手动固定要检查的发布通道。"
+                        detail: "跟随当前构建，或固定检查稳定版 / 预览版；切换后立即重新检查。"
                     ) {
                         Picker("", selection: Binding(
                             get: { model.preferences.updateChannel },
@@ -518,10 +518,10 @@ struct KiteSettingsView: View {
 
                     SettingsRow(
                         title: "下载路线",
-                        detail: "可选；仅用于更新检查与下载。HTTPS 镜像会拼接 GitHub 地址，host:port 作为 HTTP 代理；留空直连 GitHub。"
+                        detail: "仅用于更新；支持 HTTPS 镜像或 host:port HTTP 代理，留空直连 GitHub。"
                     ) {
                         TextField(
-                            "https://mirror.example.com/ 或 127.0.0.1:7890",
+                            "镜像 URL 或 127.0.0.1:7890",
                             text: $updateRouteDraft
                         )
                         .textFieldStyle(.roundedBorder)

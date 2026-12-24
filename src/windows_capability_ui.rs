@@ -130,10 +130,25 @@ pub mod preview_window_ui {
 }
 
 static UI_CORE: OnceLock<CoreClient> = OnceLock::new();
+// Updater checks and downloads can block on the network for up to tens of
+// seconds. Keep them off the shared UI Core client so opening or editing
+// Settings never waits behind a background update request.
+static UPDATE_CORE: OnceLock<CoreClient> = OnceLock::new();
+// Settings reads/writes are tiny local operations and must stay responsive
+// even while file, preview, or update work is using the main UI client.
+static SETTINGS_CORE: OnceLock<CoreClient> = OnceLock::new();
 static NEXT_UI_REQUEST: AtomicU64 = AtomicU64::new(1);
 
 fn core() -> &'static CoreClient {
     UI_CORE.get_or_init(CoreClient::new)
+}
+
+fn update_core() -> &'static CoreClient {
+    UPDATE_CORE.get_or_init(CoreClient::new)
+}
+
+fn settings_core() -> &'static CoreClient {
+    SETTINGS_CORE.get_or_init(CoreClient::new)
 }
 fn next_id(prefix: &str) -> String {
     let sequence = NEXT_UI_REQUEST.fetch_add(1, Ordering::Relaxed);
@@ -1283,8 +1298,8 @@ fn local_capability_error(code: &str, message: impl Into<String>) -> UiCapabilit
     }
 }
 
-fn invoke_read_value(request: CoreRequest) -> Result<Value, UiCapabilityError> {
-    core()
+fn invoke_read_on(client: &CoreClient, request: CoreRequest) -> Result<Value, UiCapabilityError> {
+    client
         .invoke_request_with_context(
             request,
             ExecutionContext {
@@ -1296,11 +1311,12 @@ fn invoke_read_value(request: CoreRequest) -> Result<Value, UiCapabilityError> {
         .map_err(capability_error)
 }
 
-fn invoke_write_value(
+fn invoke_write_on(
+    client: &CoreClient,
     request: CoreRequest,
     confirmed: bool,
 ) -> Result<CoreResult, UiCapabilityError> {
-    core()
+    client
         .invoke_request_with_context(
             request,
             ExecutionContext {
@@ -1311,6 +1327,28 @@ fn invoke_write_value(
             },
         )
         .map_err(capability_error)
+}
+
+fn invoke_read_value(request: CoreRequest) -> Result<Value, UiCapabilityError> {
+    invoke_read_on(core(), request)
+}
+
+fn invoke_write_value(
+    request: CoreRequest,
+    confirmed: bool,
+) -> Result<CoreResult, UiCapabilityError> {
+    invoke_write_on(core(), request, confirmed)
+}
+
+fn invoke_update_read(request: CoreRequest) -> Result<Value, UiCapabilityError> {
+    invoke_read_on(update_core(), request)
+}
+
+fn invoke_update_write(
+    request: CoreRequest,
+    confirmed: bool,
+) -> Result<CoreResult, UiCapabilityError> {
+    invoke_write_on(update_core(), request, confirmed)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2787,7 +2825,7 @@ pub fn check_for_update(
     channel: &str,
     download_route: &str,
 ) -> Result<UpdaterCheckUi, UiCapabilityError> {
-    let data = invoke_read_value(CoreRequest::UpdaterCheck {
+    let data = invoke_update_read(CoreRequest::UpdaterCheck {
         schema_version: Some(1),
         channel: Some(channel.to_string()),
         download_route: Some(download_route.to_string()),
@@ -2826,7 +2864,7 @@ pub fn start_updater_download(
     artifact: Value,
     download_route: &str,
 ) -> Result<UpdaterOperationUi, UiCapabilityError> {
-    let result = invoke_write_value(
+    let result = invoke_update_write(
         CoreRequest::UpdaterDownload {
             schema_version: Some(1),
             artifact,
@@ -2844,7 +2882,7 @@ pub fn verify_updater_artifact(
     artifact_path: &Path,
     artifact: Value,
 ) -> Result<UpdaterOperationUi, UiCapabilityError> {
-    let result = invoke_write_value(
+    let result = invoke_update_write(
         CoreRequest::UpdaterVerify {
             schema_version: Some(1),
             artifact_path: artifact_path.to_string_lossy().into_owned(),
@@ -2862,7 +2900,7 @@ pub fn install_updater_artifact(
     artifact: Value,
     confirmed_version: &str,
 ) -> Result<UpdaterOperationUi, UiCapabilityError> {
-    let result = invoke_write_value(
+    let result = invoke_update_write(
         CoreRequest::UpdaterInstall {
             schema_version: Some(1),
             artifact_path: artifact_path.to_string_lossy().into_owned(),
@@ -2881,7 +2919,7 @@ pub fn updater_operation_status(
     operation_id: &str,
     wait_ms: u64,
 ) -> Result<UpdaterOperationUi, UiCapabilityError> {
-    let data = invoke_read_value(CoreRequest::UpdaterStatus {
+    let data = invoke_update_read(CoreRequest::UpdaterStatus {
         schema_version: Some(1),
         operation_id: operation_id.to_string(),
         after_event_seq: Some(0),
@@ -2894,7 +2932,7 @@ pub fn updater_operation_status(
 pub fn cancel_updater_operation(
     operation_id: &str,
 ) -> Result<UpdaterOperationUi, UiCapabilityError> {
-    let result = invoke_write_value(
+    let result = invoke_update_write(
         CoreRequest::UpdaterCancel {
             schema_version: Some(1),
             operation_id: operation_id.to_string(),
@@ -3216,9 +3254,13 @@ fn preferences_from_value(data: &Value) -> Result<UiPreferences, String> {
     })
 }
 pub fn try_load_ui_preferences() -> Result<UiPreferences, String> {
-    read(CoreRequest::SettingsGet {
-        include_defaults: Some(true),
-    })
+    invoke_read_on(
+        settings_core(),
+        CoreRequest::SettingsGet {
+            include_defaults: Some(true),
+        },
+    )
+    .map_err(|error| error.to_string())
     .and_then(|data| preferences_from_value(&data))
 }
 
@@ -3226,15 +3268,43 @@ pub fn load_ui_preferences() -> UiPreferences {
     try_load_ui_preferences().unwrap_or_default()
 }
 pub fn save_ui_preferences(preferences: &mut UiPreferences) -> Result<(), String> {
-    let result = write(CoreRequest::SettingsUpdate {
-        expected_revision: Some(preferences.revision.clone()),
-        mode: Some("merge".to_string()),
-        settings: preferences.settings_value(),
-    })?;
+    let result = invoke_write_on(
+        settings_core(),
+        CoreRequest::SettingsUpdate {
+            expected_revision: Some(preferences.revision.clone()),
+            mode: Some("merge".to_string()),
+            settings: preferences.settings_value(),
+        },
+        true,
+    )
+    .map_err(|error| error.to_string())?;
     if let Ok(updated) = preferences_from_value(&result.data) {
         *preferences = updated;
     }
     Ok(())
+}
+
+/// Save a full settings snapshot, retrying if a background check advanced the
+/// revision by persisting its last-check timestamp. The update timestamp is
+/// preserved from the latest document so saving another setting cannot move it
+/// backwards.
+pub fn save_ui_preferences_with_retry(preferences: &mut UiPreferences) -> Result<(), String> {
+    for attempt in 0..3 {
+        match save_ui_preferences(preferences) {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if attempt < 2
+                    && error.contains("settings_revision_conflict")
+                    && let Ok(latest) = try_load_ui_preferences() =>
+            {
+                preferences.revision = latest.revision;
+                preferences.updates_last_checked_at_unix_ms =
+                    latest.updates_last_checked_at_unix_ms;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err("设置版本持续变化，请重试".to_string())
 }
 
 /// Applies a mutation against the latest settings document and retries once
@@ -5975,6 +6045,13 @@ pub fn git_adopt_partial_clone(path: &Path, target: &Path) -> Result<(), GitFail
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn updater_and_settings_use_isolated_core_clients() {
+        assert!(!std::ptr::eq(core(), update_core()));
+        assert!(!std::ptr::eq(core(), settings_core()));
+        assert!(!std::ptr::eq(update_core(), settings_core()));
+    }
+
     #[test]
     fn search_filters_map_to_core_contract_values() {
         let request = SearchFilters {
