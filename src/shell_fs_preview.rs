@@ -28,6 +28,8 @@ pub(crate) struct ShellCapabilitySnapshot {
 
 pub(crate) fn clear_shell_caches() {}
 
+pub(crate) fn remember_portable_device_name(_path: &Path, _name: &str) {}
+
 pub(crate) fn is_shell_namespace_path(_path: &Path) -> bool {
     false
 }
@@ -104,6 +106,14 @@ pub(crate) fn create_item_in(
 
 pub(crate) fn load_directory(_path: &Path, _sort: SortSpec) -> Result<DirectorySnapshot, String> {
     Err("Windows Shell 目录枚举在 macOS 本地预览中不可用".to_string())
+}
+
+pub(crate) fn materialize_file(
+    _path: &Path,
+    _extension_hint: Option<&str>,
+    _max_bytes: u64,
+) -> Result<PathBuf, String> {
+    Err("Windows Shell 文件预览在 macOS 本地预览中不可用".to_string())
 }
 
 pub(crate) fn parent_path(path: &Path) -> Option<PathBuf> {

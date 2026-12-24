@@ -2157,6 +2157,78 @@ pub fn inspect_preview(
     max_image_width: u64,
     max_image_height: u64,
 ) -> Result<PreviewUiInspection, UiCapabilityError> {
+    inspect_preview_with_extension(
+        path,
+        None,
+        include_content,
+        include_image_data,
+        max_text_chars,
+        max_image_width,
+        max_image_height,
+    )
+}
+
+pub fn inspect_preview_for_entry(
+    path: &Path,
+    extension_hint: Option<&str>,
+    include_content: bool,
+    include_image_data: bool,
+    max_text_chars: u64,
+    max_image_width: u64,
+    max_image_height: u64,
+) -> Result<PreviewUiInspection, UiCapabilityError> {
+    inspect_preview_with_extension(
+        path,
+        extension_hint,
+        include_content,
+        include_image_data,
+        max_text_chars,
+        max_image_width,
+        max_image_height,
+    )
+}
+
+fn inspect_preview_with_extension(
+    path: &Path,
+    extension_hint: Option<&str>,
+    include_content: bool,
+    include_image_data: bool,
+    max_text_chars: u64,
+    max_image_width: u64,
+    max_image_height: u64,
+) -> Result<PreviewUiInspection, UiCapabilityError> {
+    if crate::shell_fs::is_shell_namespace_path(path) {
+        let temporary = crate::shell_fs::materialize_file(path, extension_hint, 256 * 1024 * 1024)
+            .map_err(|error| local_capability_error("preview_shell_read_failed", error))?;
+        let result = inspect_preview_inner(
+            &temporary,
+            include_content,
+            include_image_data,
+            max_text_chars,
+            max_image_width,
+            max_image_height,
+        );
+        let _ = std::fs::remove_file(&temporary);
+        return result;
+    }
+    inspect_preview_inner(
+        path,
+        include_content,
+        include_image_data,
+        max_text_chars,
+        max_image_width,
+        max_image_height,
+    )
+}
+
+fn inspect_preview_inner(
+    path: &Path,
+    include_content: bool,
+    include_image_data: bool,
+    max_text_chars: u64,
+    max_image_width: u64,
+    max_image_height: u64,
+) -> Result<PreviewUiInspection, UiCapabilityError> {
     let data = invoke_read_value(CoreRequest::PreviewInspect {
         path: path.to_string_lossy().into_owned(),
         working_directory: None,

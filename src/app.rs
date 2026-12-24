@@ -62,8 +62,8 @@ use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, ThemeMode,
-    h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, FocusableExt as _, Icon, Sizable as _, Size,
+    StyledExt as _, ThemeMode, h_flex, v_flex,
 };
 use gpui_kit::prelude::{FluentBuilder as _, StatefulInteractiveElement as _};
 use gpui_kit::*;
@@ -2085,6 +2085,9 @@ impl KiteApp {
         if portable_changed {
             shell_fs::clear_shell_caches();
             self.portable_devices = snapshot.portable_devices;
+        }
+        for device in &self.portable_devices {
+            shell_fs::remember_portable_device_name(Path::new(&device.shell_path), &device.name);
         }
         if volumes_changed || portable_changed {
             cx.notify();
@@ -5031,6 +5034,7 @@ impl KiteApp {
         self.preview_generation = self.preview_generation.wrapping_add(1);
         let generation = self.preview_generation;
         let path = entry.path.clone();
+        let extension_hint = entry.extension.clone();
         let load_text = !is_image_preview_entry(&entry) && is_text_preview_entry(&entry);
         let image_preview = is_raster_image_preview_entry(&entry);
         let cache_key = image_preview.then(|| PreviewImageCacheKey::for_entry(&entry));
@@ -5066,8 +5070,9 @@ impl KiteApp {
             cx.background_executor().timer(PREVIEW_LOAD_DEBOUNCE).await;
             let result = cx
                 .background_spawn(async move {
-                    windows_capability_ui::inspect_preview(
+                    windows_capability_ui::inspect_preview_for_entry(
                         &path,
+                        (!extension_hint.is_empty()).then_some(extension_hint.as_str()),
                         true,
                         load_image,
                         PREVIEW_TEXT_CHAR_LIMIT as u64,
@@ -6715,7 +6720,10 @@ impl KiteApp {
                 .truncate()
                 .text_size(px(11.5))
                 .text_color(muted)
-                .child(path_text(&self.current_dir))
+                .child(shell_location_text(
+                    &self.current_dir,
+                    &self.portable_devices,
+                ))
                 .into_any_element()
         };
 
@@ -7531,7 +7539,7 @@ impl KiteApp {
     }
 
     fn render_path_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let segments = path_segments(&self.current_dir, false);
+        let segments = path_segments(&self.current_dir, false, &self.portable_devices);
         let scroll_handle = self.path_bar_scroll.clone();
         let hover = crate::gpui_theme::hover_surface(cx);
         let muted = cx.theme().muted_foreground;
@@ -7982,7 +7990,8 @@ impl KiteApp {
         let border = crate::gpui_theme::glass_border(cx);
         let foreground = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let copy_text = preview_info_text(entry);
+        let location_text = shell_location_text(&entry.path, &self.portable_devices);
+        let copy_text = preview_info_text_with_location(entry, &location_text);
         let preview_window_entry = entry.clone();
         let preview_window_app = cx.entity();
         let preview_menu_target = ContextMenuTarget::entry(
@@ -8054,6 +8063,20 @@ impl KiteApp {
                     .gap_2()
                     .child(Icon::new(icon_for(entry)).size(px(48.)).text_color(muted))
                     .child(div().text_xs().text_color(muted).child("正在生成预览…"))
+                    .into_any_element()
+            } else if shell_fs::is_shell_namespace_path(&entry.path) {
+                v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(Icon::new(icon_for(entry)).size(px(48.)).text_color(muted))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("移动设备上的此格式暂不支持内置预览"),
+                    )
                     .into_any_element()
             } else {
                 let fallback_entry = entry.clone();
@@ -8127,11 +8150,15 @@ impl KiteApp {
                         .icon(IconName::Play)
                         .label("播放视频")
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            match open::that(&video_path) {
+                            let result = if shell_fs::is_shell_namespace_path(&video_path) {
+                                shell_fs::open_item(&video_path)
+                            } else {
+                                open::that(&video_path)
+                                    .map_err(|error| format!("无法打开视频：{error}"))
+                            };
+                            match result {
                                 Ok(()) => this.notice = Some("已在系统视频播放器中打开".into()),
-                                Err(error) => {
-                                    this.error = Some(format!("无法打开视频：{error}").into())
-                                }
+                                Err(error) => this.error = Some(error.into()),
                             }
                             cx.notify();
                         })),
@@ -8325,7 +8352,7 @@ impl KiteApp {
             .child(preview_property("类型", entry.type_label(), cx))
             .child(preview_property("大小", entry.size_label(), cx))
             .child(preview_property("修改日期", entry.modified_label(), cx))
-            .child(preview_property("位置", path_text(&entry.path), cx));
+            .child(preview_property("位置", location_text.clone(), cx));
         let mut vcs = Vec::new();
         if let Some(status) = entry.git_status {
             vcs.push(format!("Git {} ({})", status.label(), status.code()));
@@ -8753,6 +8780,7 @@ impl KiteApp {
             .is_some_and(|search_path| same_path(search_path, &path));
         let search_loading = search_open && self.column_search_loading;
         let active = same_path(&path, &self.current_dir);
+        let focused = active && window.is_window_active();
         let details_visible =
             active && self.show_column_details && index + 1 == self.column_panes.len();
         let layout = ColumnLayoutState {
@@ -8773,10 +8801,13 @@ impl KiteApp {
         } else {
             COLUMN_WIDTH
         };
-        let title = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.display().to_string());
+        let title = if shell_fs::is_shell_namespace_path(&path) {
+            shell_folder_title(&path, &self.portable_devices)
+        } else {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string())
+        };
         let can_paste = self.clipboard.borrow().is_some() || file_clipboard::has_files();
         let column_menu_target = column_context_menu_target(pane, can_paste)
             .with_agent_available(self.agent_available());
@@ -8849,7 +8880,7 @@ impl KiteApp {
             .child(
                 folder_icon
                     .size(px(12.))
-                    .text_color(if active { primary } else { muted }),
+                    .text_color(if focused { primary } else { muted }),
             )
             .child(
                 div()
@@ -8880,11 +8911,13 @@ impl KiteApp {
                         "显示详细信息"
                     })
                     .toggled(details_visible)
-                    .child(
-                        Icon::new(IconName::Grid2x2)
-                            .size(px(11.))
-                            .text_color(if details_visible { primary } else { muted }),
-                    )
+                    .child(Icon::new(IconName::Grid2x2).size(px(11.)).text_color(
+                        if details_visible && focused {
+                            primary
+                        } else {
+                            muted
+                        },
+                    ))
                     .on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_column_details(cx)),
                     ),
@@ -8909,7 +8942,7 @@ impl KiteApp {
                         build_column_control_menu(menu, &menu_path, rules, layout, window, cx)
                     }),
             )
-            .when(active, |this| {
+            .when(focused, |this| {
                 this.child(
                     div()
                         .absolute()
@@ -8949,6 +8982,7 @@ impl KiteApp {
                     Button::new(("column-header-name", index))
                         .ghost()
                         .compact()
+                        .focus_ring(false)
                         .h(px(22.))
                         .px_0()
                         .flex_1()
@@ -8978,7 +9012,11 @@ impl KiteApp {
                                 .text_size(px(9.5))
                                 .font_semibold()
                                 .text_color(if sort_key == SortKey::Name {
-                                    muted
+                                    if window.is_window_active() {
+                                        primary
+                                    } else {
+                                        muted
+                                    }
                                 } else {
                                     muted.opacity(0.68)
                                 })
@@ -8993,6 +9031,7 @@ impl KiteApp {
                     Button::new(("column-header-modified", index))
                         .ghost()
                         .compact()
+                        .focus_ring(false)
                         .h(px(22.))
                         .px_0()
                         .w(px(DETAILED_DATE_WIDTH))
@@ -9020,7 +9059,11 @@ impl KiteApp {
                                 .text_size(px(9.5))
                                 .font_semibold()
                                 .text_color(if sort_key == SortKey::Modified {
-                                    muted
+                                    if window.is_window_active() {
+                                        primary
+                                    } else {
+                                        muted
+                                    }
                                 } else {
                                     muted.opacity(0.68)
                                 })
@@ -9036,6 +9079,7 @@ impl KiteApp {
                     Button::new(("column-header-kind", index))
                         .ghost()
                         .compact()
+                        .focus_ring(false)
                         .h(px(22.))
                         .px_0()
                         .w(px(DETAILED_KIND_WIDTH))
@@ -9063,7 +9107,11 @@ impl KiteApp {
                                 .text_size(px(9.5))
                                 .font_semibold()
                                 .text_color(if sort_key == SortKey::Kind {
-                                    muted
+                                    if window.is_window_active() {
+                                        primary
+                                    } else {
+                                        muted
+                                    }
                                 } else {
                                     muted.opacity(0.68)
                                 })
@@ -9079,6 +9127,7 @@ impl KiteApp {
                     Button::new(("column-header-size", index))
                         .ghost()
                         .compact()
+                        .focus_ring(false)
                         .h(px(22.))
                         .px_0()
                         .w(px(DETAILED_SIZE_WIDTH))
@@ -9107,7 +9156,11 @@ impl KiteApp {
                                 .text_size(px(9.5))
                                 .font_semibold()
                                 .text_color(if sort_key == SortKey::Size {
-                                    muted
+                                    if window.is_window_active() {
+                                        primary
+                                    } else {
+                                        muted
+                                    }
                                 } else {
                                     muted.opacity(0.68)
                                 })
@@ -11364,6 +11417,140 @@ fn path_text(path: &Path) -> String {
     path.display().to_string()
 }
 
+fn normalized_shell_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+}
+
+fn shell_paths_equal(left: &Path, right: &Path) -> bool {
+    normalized_shell_path(left).trim_end_matches('\\')
+        == normalized_shell_path(right).trim_end_matches('\\')
+}
+
+fn shell_path_within(path: &Path, root: &Path) -> bool {
+    let path = normalized_shell_path(path);
+    let root = normalized_shell_path(root);
+    let root = root.trim_end_matches('\\');
+    path == root
+        || path
+            .strip_prefix(root)
+            .is_some_and(|remainder| remainder.starts_with('\\'))
+}
+
+fn portable_device_for_shell_path<'a>(
+    devices: &'a [PortableDevice],
+    path: &Path,
+) -> Option<&'a PortableDevice> {
+    devices
+        .iter()
+        .filter(|device| shell_path_within(path, Path::new(&device.shell_path)))
+        .max_by_key(|device| device.shell_path.len())
+}
+
+fn shell_label_is_placeholder(label: &str) -> bool {
+    let label = label.trim();
+    if label.is_empty()
+        || label.starts_with("::{")
+        || label.starts_with("SID-{")
+        || label.contains("\\?\\")
+        || label.contains("#vid_")
+        || label.contains("#pid_")
+    {
+        return true;
+    }
+    let inner = label
+        .strip_prefix('{')
+        .and_then(|value| value.strip_suffix('}'))
+        .unwrap_or(label);
+    let parts = inner.split('-').collect::<Vec<_>>();
+    let lengths = [8, 4, 4, 4, 12];
+    parts.len() == lengths.len()
+        && parts.iter().zip(lengths).all(|(part, length)| {
+            part.len() == length && part.chars().all(|character| character.is_ascii_hexdigit())
+        })
+}
+
+fn shell_label(path: &Path) -> Option<String> {
+    shell_fs::display_name(path)
+        .map(|name| name.trim().to_string())
+        .filter(|name| !shell_label_is_placeholder(name))
+}
+
+fn shell_folder_title(path: &Path, devices: &[PortableDevice]) -> String {
+    if !shell_fs::is_shell_namespace_path(path) {
+        return path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path_text(path));
+    }
+    if let Some(label) = shell_label(path) {
+        return label;
+    }
+    if let Some(device) = portable_device_for_shell_path(devices, path) {
+        if shell_paths_equal(path, Path::new(&device.shell_path)) {
+            return device.name.clone();
+        }
+        return "内部存储".to_string();
+    }
+    "移动设备".to_string()
+}
+
+fn shell_location_text(path: &Path, devices: &[PortableDevice]) -> String {
+    if !shell_fs::is_shell_namespace_path(path) {
+        return path_text(path);
+    }
+    let device = portable_device_for_shell_path(devices, path);
+    let device_root = device.map(|device| Path::new(device.shell_path.as_str()));
+    let mut parts = Vec::new();
+    if let Some(device) = device {
+        parts.push(device.name.clone());
+    }
+    let mut ancestors = Vec::new();
+    let mut current = shell_fs::parent_path(path);
+    for _ in 0..8 {
+        let Some(parent) = current else {
+            break;
+        };
+        if let Some(root) = device_root
+            && (!shell_path_within(&parent, root) || shell_paths_equal(&parent, root))
+        {
+            break;
+        }
+        if let Some(label) = shell_label(&parent) {
+            ancestors.push(label);
+        }
+        let next = shell_fs::parent_path(&parent);
+        if next.as_ref() == Some(&parent) {
+            break;
+        }
+        current = next;
+    }
+    ancestors.reverse();
+    for label in ancestors {
+        if !parts.iter().any(|part| part.eq_ignore_ascii_case(&label)) {
+            parts.push(label);
+        }
+    }
+    if let Some(label) = shell_label(path)
+        && !parts.iter().any(|part| part.eq_ignore_ascii_case(&label))
+    {
+        parts.push(label);
+    }
+    if parts.is_empty()
+        && let Some(name) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !shell_label_is_placeholder(name))
+    {
+        parts.push(name.to_string());
+    }
+    if parts.is_empty() {
+        parts.push("移动设备".to_string());
+    }
+    parts.join(" > ")
+}
+
 fn nonempty_input(input: &InputState) -> Option<String> {
     let value = input.value();
     let value = value.trim();
@@ -11823,13 +12010,13 @@ fn validate_context_action_targets(action: &ContextMenuAction) -> Result<(), Str
     Ok(())
 }
 
-fn preview_info_text(entry: &FileEntry) -> String {
+fn preview_info_text_with_location(entry: &FileEntry, location: &str) -> String {
     let mut lines = vec![
         format!("名称：{}", entry.name),
         format!("类型：{}", entry.type_label()),
         format!("大小：{}", entry.size_label()),
         format!("修改日期：{}", entry.modified_label()),
-        format!("位置：{}", path_text(&entry.path)),
+        format!("位置：{location}"),
     ];
     if let Some(status) = entry.git_status {
         lines.push(format!("Git：{} ({})", status.label(), status.code()));
@@ -11850,8 +12037,7 @@ fn preview_text_lines(text: &str) -> Vec<SharedString> {
 }
 
 pub(crate) fn is_video_preview_entry(entry: &FileEntry) -> bool {
-    !shell_fs::is_shell_namespace_path(&entry.path)
-        && windows_capability_ui::is_video_preview_path(&entry.path)
+    windows_capability_ui::is_video_preview_path(Path::new(&entry.name))
 }
 
 pub(crate) fn is_image_preview_entry(entry: &FileEntry) -> bool {
@@ -12244,15 +12430,66 @@ fn column_context_menu_target(pane: &ColumnPane, can_paste: bool) -> ContextMenu
     })
 }
 
-fn path_segments(path: &Path, final_is_file: bool) -> Vec<PathSegment> {
+fn path_segments(
+    path: &Path,
+    final_is_file: bool,
+    portable_devices: &[PortableDevice],
+) -> Vec<PathSegment> {
     if shell_fs::is_shell_namespace_path(path) {
-        return vec![PathSegment {
-            label: shell_fs::display_name(path)
-                .unwrap_or_else(|| path.display().to_string())
-                .into(),
-            path: path.to_path_buf(),
-            clickable: false,
-        }];
+        let device = portable_device_for_shell_path(portable_devices, path);
+        let device_root = device.map(|device| Path::new(device.shell_path.as_str()));
+        let mut chain = Vec::new();
+        let mut current = Some(path.to_path_buf());
+        while let Some(item) = current {
+            if let Some(root) = device_root
+                && !shell_path_within(&item, root)
+            {
+                break;
+            }
+            chain.push(item.clone());
+            if let Some(root) = device_root
+                && shell_paths_equal(&item, root)
+            {
+                break;
+            }
+            let parent = shell_fs::parent_path(&item);
+            if parent.as_ref() == Some(&item) || chain.len() >= 24 {
+                break;
+            }
+            current = parent;
+        }
+        chain.reverse();
+        let mut segments: Vec<PathSegment> = Vec::new();
+        for (index, item) in chain.iter().enumerate() {
+            let is_leaf = index + 1 == chain.len();
+            let label = if device_root.is_some_and(|root| shell_paths_equal(item, root)) {
+                device.map(|device| device.name.clone())
+            } else {
+                shell_label(item)
+            };
+            let Some(label) = label else {
+                continue;
+            };
+            if segments
+                .last()
+                .is_some_and(|previous| previous.label.to_string().eq_ignore_ascii_case(&label))
+            {
+                continue;
+            }
+            segments.push(PathSegment {
+                label: label.into(),
+                path: item.clone(),
+                clickable: !is_leaf || !final_is_file,
+            });
+        }
+        if segments.is_empty() {
+            segments.push(PathSegment {
+                label: shell_folder_title(path, portable_devices).into(),
+                path: path.to_path_buf(),
+                clickable: false,
+            });
+        }
+        return segments;
     }
     let mut ancestors = path.ancestors().map(Path::to_path_buf).collect::<Vec<_>>();
     ancestors.reverse();
@@ -13454,9 +13691,60 @@ mod path_bar_tests {
 }
 
 #[cfg(test)]
+mod shell_path_tests {
+    use super::{
+        normalized_shell_path, shell_label_is_placeholder, shell_path_within, shell_paths_equal,
+    };
+    use std::path::Path;
+
+    #[test]
+    fn shell_paths_compare_case_insensitively_across_separators() {
+        assert!(shell_paths_equal(
+            Path::new(r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\Device\Internal Storage\"),
+            Path::new(r"::{20d04fe0-3aea-1069-a2d8-08002b30309d}/device/internal storage"),
+        ));
+        assert_eq!(
+            normalized_shell_path(Path::new(r"::{ABC}/Internal Storage/photo.jpg")),
+            r"::{abc}\internal storage\photo.jpg"
+        );
+    }
+
+    #[test]
+    fn shell_path_containment_requires_a_directory_boundary() {
+        let root = Path::new(r"::{ABC}\Device");
+        assert!(shell_path_within(root, root));
+        assert!(shell_path_within(
+            Path::new(r"::{ABC}\Device\Internal Storage"),
+            root
+        ));
+        assert!(!shell_path_within(
+            Path::new(r"::{ABC}\Device2\Internal Storage"),
+            root
+        ));
+    }
+
+    #[test]
+    fn shell_placeholder_labels_are_rejected() {
+        assert!(shell_label_is_placeholder(
+            "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"
+        ));
+        assert!(shell_label_is_placeholder(
+            "{20D04FE0-3AEA-1069-A2D8-08002B30309D}"
+        ));
+        assert!(shell_label_is_placeholder("SID-{10001,,487650308096}"));
+        assert!(shell_label_is_placeholder(
+            r"\\?\usb#vid_1234#pid_5678#{6ac27878-a6fa-4155-ba85-f98f491d4f33}"
+        ));
+        assert!(!shell_label_is_placeholder("Internal Storage"));
+        assert!(!shell_label_is_placeholder("Screenshot_2026-12-24.png"));
+    }
+}
+
+#[cfg(test)]
 mod preview_tests {
     use super::{
-        is_markdown_preview_entry, is_text_preview_entry, preview_info_text, preview_text_lines,
+        is_markdown_preview_entry, is_text_preview_entry, preview_info_text_with_location,
+        preview_text_lines,
     };
     use crate::windows_capability_ui::{self, PreviewUiBody};
     use crate::windows_capability_ui::{EntryKind, FileEntry, VcsStatus};
@@ -13538,7 +13826,7 @@ otes.{extension}"
             svn_status: None,
         };
 
-        let text = preview_info_text(&entry);
+        let text = preview_info_text_with_location(&entry, &path_text(&entry.path));
 
         assert!(text.contains("名称：notes.txt"));
         assert!(text.contains("位置：C:\\demo\\notes.txt"));

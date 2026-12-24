@@ -1,32 +1,47 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString, c_void};
+use std::fs::File;
+use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_channel::oneshot;
 use kite_core::fs::{DirectorySnapshot, EntryKind, FileEntry, SortSpec, sort_entries};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{FILETIME, HWND, PROPERTYKEY};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize, IBindCtx,
+    CoUninitialize, IBindCtx, IStream,
 };
 use windows::Win32::System::SystemServices::{
     SFGAO_CANCOPY, SFGAO_CANDELETE, SFGAO_CANMOVE, SFGAO_CANRENAME, SFGAO_FOLDER,
     SFGAO_HASPROPSHEET, SFGAO_STREAM,
 };
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, FILEOPERATION_FLAGS, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI,
-    FOF_RENAMEONCOLLISION, FOFX_PRESERVEFILEEXTENSIONS, FileOperation, IEnumShellItems,
-    IFileOperation, IFileOperationProgressSink, IShellItem, SHCreateItemFromParsingName,
-    SHCreateItemFromRelativeName, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
-    SIGDN_PARENTRELATIVEPARSING, ShellExecuteW,
+    BHID_EnumItems, BHID_Stream, FILEOPERATION_FLAGS, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR,
+    FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOFX_PRESERVEFILEEXTENSIONS, FileOperation,
+    IEnumShellItems, IFileOperation, IFileOperationProgressSink, IShellItem, IShellItem2,
+    SHCreateItemFromParsingName, SHCreateItemFromRelativeName, SIGDN_DESKTOPABSOLUTEPARSING,
+    SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SW_SHOWNORMAL};
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::{GUID, Interface, PCWSTR, PWSTR};
 
 type ItemCapabilities = (bool, bool, bool);
+
+const PKEY_SIZE: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac),
+    pid: 12,
+};
+const PKEY_DATE_MODIFIED: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac),
+    pid: 14,
+};
+const SHELL_PREVIEW_MAX_BYTES: u64 = 256 * 1024 * 1024;
+static NEXT_PREVIEW_FILE_ID: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ShellCapabilitySnapshot {
@@ -44,12 +59,22 @@ pub(crate) struct ShellCapabilitySnapshot {
 }
 
 static DISPLAY_NAME_CACHE: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
+static PORTABLE_DEVICE_NAME_CACHE: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
+static PARENT_PATH_CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<PathBuf>>>> = OnceLock::new();
 static ITEM_CAPABILITY_CACHE: OnceLock<Mutex<HashMap<PathBuf, ItemCapabilities>>> = OnceLock::new();
 static SHELL_CAPABILITY_CACHE: OnceLock<Mutex<HashMap<PathBuf, ShellCapabilitySnapshot>>> =
     OnceLock::new();
 
 fn display_name_cache() -> &'static Mutex<HashMap<PathBuf, String>> {
     DISPLAY_NAME_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn portable_device_name_cache() -> &'static Mutex<HashMap<PathBuf, String>> {
+    PORTABLE_DEVICE_NAME_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn parent_path_cache() -> &'static Mutex<HashMap<PathBuf, Option<PathBuf>>> {
+    PARENT_PATH_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn item_capability_cache() -> &'static Mutex<HashMap<PathBuf, ItemCapabilities>> {
@@ -65,6 +90,10 @@ pub(crate) fn clear_shell_caches() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clear();
+    parent_path_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
     item_capability_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -76,11 +105,18 @@ pub(crate) fn clear_shell_caches() {
 }
 
 fn cached_display_name(path: &Path) -> Option<String> {
-    display_name_cache()
+    portable_device_name_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(path)
         .cloned()
+        .or_else(|| {
+            display_name_cache()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(path)
+                .cloned()
+        })
 }
 
 fn cache_display_name(path: &Path, name: &str) {
@@ -88,6 +124,15 @@ fn cache_display_name(path: &Path, name: &str) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(path.to_path_buf(), name.to_string());
+}
+
+pub(crate) fn remember_portable_device_name(path: &Path, name: &str) {
+    if !name.trim().is_empty() {
+        portable_device_name_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(path.to_path_buf(), name.trim().to_string());
+    }
 }
 
 fn cached_item_capabilities_or_else(
@@ -486,11 +531,31 @@ pub(crate) fn load_directory(path: &Path, sort: SortSpec) -> Result<DirectorySna
 }
 
 pub(crate) fn parent_path(path: &Path) -> Option<PathBuf> {
-    let _com = ComGuard::new().ok()?;
-    let item = resolve_item(path).ok()?;
-    let parent = unsafe { item.GetParent().ok()? };
-    let value = display_name_for_item(&parent, SIGDN_DESKTOPABSOLUTEPARSING)?;
-    (!value.is_empty()).then(|| PathBuf::from(value))
+    let key = path.to_path_buf();
+    if let Some(cached) = parent_path_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+        .cloned()
+    {
+        return cached;
+    }
+    let resolved = (|| {
+        let _com = ComGuard::new().ok()?;
+        let item = resolve_item(path).ok()?;
+        let parent = unsafe { item.GetParent().ok()? };
+        Some(
+            display_name_for_item(&parent, SIGDN_DESKTOPABSOLUTEPARSING)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from),
+        )
+    })();
+    let resolved = resolved?;
+    parent_path_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(key, resolved.clone());
+    resolved
 }
 
 pub(crate) fn display_name(path: &Path) -> Option<String> {
@@ -668,9 +733,11 @@ fn shell_entry(parent: &Path, item: &IShellItem) -> Option<FileEntry> {
     let name =
         display_name_for_item(item, SIGDN_NORMALDISPLAY).filter(|value| !value.is_empty())?;
     let path = shell_path_for_item(parent, item)?;
+    cache_display_name(&path, &name);
     let is_dir = unsafe { item.GetAttributes(SFGAO_FOLDER) }
         .map(|attributes| (attributes.0 & SFGAO_FOLDER.0) != 0)
         .unwrap_or(false);
+    let (size, modified) = shell_item_metadata(item, is_dir);
     let extension = Path::new(&name)
         .extension()
         .map(|value| value.to_string_lossy().to_ascii_lowercase())
@@ -683,12 +750,122 @@ fn shell_entry(parent: &Path, item: &IShellItem) -> Option<FileEntry> {
         } else {
             EntryKind::File
         },
-        size: 0,
-        modified: None,
+        size,
+        modified,
         extension,
         git_status: None,
         svn_status: None,
     })
+}
+
+fn shell_item_metadata(item: &IShellItem, is_dir: bool) -> (u64, Option<SystemTime>) {
+    let Ok(item) = item.cast::<IShellItem2>() else {
+        return (0, None);
+    };
+    let size = if is_dir {
+        0
+    } else {
+        unsafe { item.GetUInt64(&PKEY_SIZE) }.unwrap_or(0)
+    };
+    let modified = unsafe { item.GetFileTime(&PKEY_DATE_MODIFIED) }
+        .ok()
+        .and_then(filetime_to_system_time);
+    (size, modified)
+}
+
+fn filetime_to_system_time(file_time: FILETIME) -> Option<SystemTime> {
+    const WINDOWS_UNIX_EPOCH_SECONDS: u64 = 11_644_473_600;
+    let ticks = ((file_time.dwHighDateTime as u64) << 32) | file_time.dwLowDateTime as u64;
+    if ticks == 0 {
+        return None;
+    }
+    let seconds = ticks / 10_000_000;
+    if seconds < WINDOWS_UNIX_EPOCH_SECONDS {
+        return None;
+    }
+    let nanoseconds = ((ticks % 10_000_000) * 100) as u32;
+    UNIX_EPOCH
+        .checked_add(Duration::from_secs(seconds - WINDOWS_UNIX_EPOCH_SECONDS))?
+        .checked_add(Duration::new(0, nanoseconds))
+}
+
+pub(crate) fn materialize_file(
+    path: &Path,
+    extension_hint: Option<&str>,
+    max_bytes: u64,
+) -> Result<PathBuf, String> {
+    let max_bytes = max_bytes.min(SHELL_PREVIEW_MAX_BYTES);
+    let _com = ComGuard::new()?;
+    let item = resolve_item(path)?;
+    let stream: IStream = unsafe { item.BindToHandler(None::<&IBindCtx>, &BHID_Stream) }
+        .map_err(|error| format!("无法读取移动设备文件：{error}"))?;
+    let extension = preview_extension(extension_hint, path);
+    let directory = std::env::temp_dir().join("Kite").join("shell-preview");
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("无法创建移动设备预览缓存：{error}"))?;
+    let id = NEXT_PREVIEW_FILE_ID.fetch_add(1, Ordering::Relaxed);
+    let destination = directory.join(format!("{}-{id}.{extension}", std::process::id()));
+    let mut output =
+        File::create(&destination).map_err(|error| format!("无法创建移动设备预览文件：{error}"))?;
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let mut read = 0u32;
+        let result = unsafe {
+            stream.Read(
+                buffer.as_mut_ptr().cast::<c_void>(),
+                buffer.len() as u32,
+                Some(&mut read),
+            )
+        };
+        if result.is_err() {
+            let _ = std::fs::remove_file(&destination);
+            return Err(format!("读取移动设备文件失败：{result:?}"));
+        }
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(read as u64);
+        if total > max_bytes {
+            let _ = std::fs::remove_file(&destination);
+            return Err(format!(
+                "移动设备文件超过预览大小上限（{} MB）",
+                max_bytes / (1024 * 1024)
+            ));
+        }
+        if let Err(error) = output.write_all(&buffer[..read as usize]) {
+            let _ = std::fs::remove_file(&destination);
+            return Err(format!("写入移动设备预览缓存失败：{error}"));
+        }
+    }
+    if let Err(error) = output.flush() {
+        let _ = std::fs::remove_file(&destination);
+        return Err(format!("刷新移动设备预览缓存失败：{error}"));
+    }
+    Ok(destination)
+}
+
+fn preview_extension(extension_hint: Option<&str>, path: &Path) -> String {
+    let raw = extension_hint
+        .filter(|value| !value.trim().is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            path.extension()
+                .and_then(|value| value.to_str())
+                .map(ToOwned::to_owned)
+        })
+        .unwrap_or_else(|| "bin".to_string());
+    let cleaned: String = raw
+        .trim_start_matches('.')
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .take(12)
+        .collect();
+    if cleaned.is_empty() {
+        "bin".to_string()
+    } else {
+        cleaned.to_ascii_lowercase()
+    }
 }
 
 fn display_name_for_item(
@@ -735,13 +912,14 @@ impl Drop for ComGuard {
 #[cfg(test)]
 mod tests {
     use super::{
-        cached_item_capabilities_or_else, clear_shell_caches, copy_item, is_shell_namespace_path,
-        relative_child_path,
+        cached_item_capabilities_or_else, clear_shell_caches, copy_item, filetime_to_system_time,
+        is_shell_namespace_path, preview_extension, relative_child_path,
     };
     use std::cell::Cell;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use windows::Win32::Foundation::FILETIME;
 
     fn copy_test_root(label: &str) -> PathBuf {
         let stamp = SystemTime::now()
@@ -845,6 +1023,45 @@ mod tests {
         assert_eq!(relative_child_path(parent, r"C:\Windows"), None);
         assert_eq!(relative_child_path(parent, r"\Windows"), None);
         assert_eq!(relative_child_path(parent, r"..\Windows"), None);
+    }
+
+    #[test]
+    fn converts_windows_filetime_into_system_time() {
+        const WINDOWS_UNIX_EPOCH_SECONDS: u64 = 11_644_473_600;
+        let ticks = (WINDOWS_UNIX_EPOCH_SECONDS + 42) * 10_000_000;
+        let file_time = FILETIME {
+            dwLowDateTime: ticks as u32,
+            dwHighDateTime: (ticks >> 32) as u32,
+        };
+
+        assert_eq!(
+            filetime_to_system_time(file_time),
+            Some(UNIX_EPOCH + Duration::from_secs(42))
+        );
+        assert_eq!(
+            filetime_to_system_time(FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn preview_extension_is_sanitized_and_prefers_the_entry_hint() {
+        assert_eq!(
+            preview_extension(Some(".JPG"), Path::new(r"::{ABC}\Device\unnamed")),
+            "jpg"
+        );
+        assert_eq!(
+            preview_extension(None, Path::new(r"C:\demo\photo.PNG")),
+            "png"
+        );
+        assert_eq!(
+            preview_extension(Some("../fa il"), Path::new("item")),
+            "fail"
+        );
+        assert_eq!(preview_extension(None, Path::new("item")), "bin");
     }
 
     #[test]
