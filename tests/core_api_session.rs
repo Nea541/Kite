@@ -134,3 +134,95 @@ fn workbench_session_round_trips_through_the_cli_capability_surface() {
 
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn unchanged_legacy_session_save_preserves_the_canonical_revision() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "kite-cli-session-revision-{}-{unique}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root).expect("create session fixture");
+    let session_path = root.join("session.json");
+    let legacy = json!({
+        "schema_version": 2,
+        "active_tab": 0,
+        "tabs": [{
+            "current_directory": root.to_string_lossy(),
+            "view_mode": "columns",
+            "show_path_bar": true
+        }],
+        "workbench_tabs": [
+            {
+                "id": "files",
+                "kind": "files",
+                "title": "Files",
+                "closable": false,
+                "documents": [],
+                "active_document_tab": null
+            },
+            {
+                "id": "git",
+                "kind": "git",
+                "title": "Git",
+                "closable": false,
+                "documents": [],
+                "active_document_tab": null
+            },
+            {
+                "id": "documents",
+                "kind": "documents",
+                "title": "Documents",
+                "closable": false,
+                "documents": [],
+                "active_document_tab": null
+            }
+        ],
+        "active_workbench_tab": "files",
+        "git_client_windows": []
+    });
+    let first_args = json!({"session": legacy}).to_string();
+    let first = run_cli(
+        &session_path,
+        &[
+            "--idempotency-key",
+            "legacy-session-first-save",
+            "call",
+            "session_save",
+            "--args",
+            &first_args,
+        ],
+    );
+    let revision = first["data"]["session"]["revision"]
+        .as_str()
+        .expect("saved revision")
+        .to_string();
+    assert!(revision.starts_with("rev_"));
+
+    let unchanged_args = json!({
+        "expected_revision": revision,
+        "session": legacy
+    })
+    .to_string();
+    let unchanged = run_cli(
+        &session_path,
+        &[
+            "--idempotency-key",
+            "legacy-session-unchanged-save",
+            "call",
+            "session_save",
+            "--args",
+            &unchanged_args,
+        ],
+    );
+    assert_eq!(unchanged["changed"], false);
+    assert_eq!(
+        unchanged["data"]["session"]["revision"].as_str(),
+        Some(revision.as_str())
+    );
+
+    let _ = fs::remove_dir_all(root);
+}

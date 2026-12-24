@@ -1142,6 +1142,8 @@ struct KiteAppInit {
     show_path_bar: bool,
     clipboard: SharedClipboard,
     activate_startup: bool,
+    preferences: Option<UiPreferences>,
+    agent_profiles: Option<AgentProfileSnapshot>,
 }
 
 pub struct KiteApp {
@@ -1261,6 +1263,48 @@ impl KiteApp {
         Self::new_at_with_state(home, None, ViewMode::Columns, true, clipboard, window, cx)
     }
 
+    pub(crate) fn new_deferred_at(
+        home: PathBuf,
+        clipboard: SharedClipboard,
+        preferences: UiPreferences,
+        agent_profiles: AgentProfileSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_at_with_state_and_startup(
+            KiteAppInit {
+                home,
+                initial_file: None,
+                view_mode: ViewMode::Columns,
+                show_path_bar: true,
+                clipboard,
+                activate_startup: false,
+                preferences: Some(preferences),
+                agent_profiles: Some(agent_profiles),
+            },
+            window,
+            cx,
+        )
+    }
+
+    /// Captures the cheap, already-loaded UI state needed to open a sibling
+    /// tab without touching disk or a Core-backed store.
+    pub(crate) fn deferred_tab_seed(&self, cx: &App) -> (UiPreferences, AgentProfileSnapshot) {
+        let mut preferences = UiPreferences::default();
+        preferences.default_column_rule.sort = self.table.read(cx).delegate().sort_spec();
+        preferences.sidebar_visible = self.show_sidebar;
+        preferences.appearance = self.appearance_preference;
+        preferences.preview_visible = self.show_preview;
+        preferences.column_details_visible = self.show_column_details;
+        preferences.date_column_visible = self.show_date_column;
+        preferences.kind_column_visible = self.show_kind_column;
+        preferences.size_column_visible = self.show_size_column;
+        preferences.column_width = self.preferred_column_width;
+        preferences.git_auto_fetch = self.git_auto_fetch_enabled;
+        preferences.git_auto_fetch_minutes = self.git_auto_fetch_minutes;
+        (preferences, self.agent_profiles.clone())
+    }
+
     pub(crate) fn new_launch_target(
         target: AppLaunchTarget,
         clipboard: SharedClipboard,
@@ -1331,6 +1375,8 @@ impl KiteApp {
                 show_path_bar: state.show_path_bar,
                 clipboard,
                 activate_startup: false,
+                preferences: None,
+                agent_profiles: None,
             },
             window,
             cx,
@@ -1346,25 +1392,9 @@ impl KiteApp {
             return;
         }
         self.startup_deferred = false;
-        self.quick_links = build_quick_links();
-        self.favorites = ui_preferences::load_favorites();
-        let preferences = ui_preferences::load_ui_preferences();
-        self.show_sidebar = preferences.sidebar_visible;
-        self.appearance_preference = preferences.appearance;
-        self.show_preview = preferences.preview_visible;
-        self.show_column_details = preferences.column_details_visible;
-        self.show_date_column = preferences.date_column_visible;
-        self.show_kind_column = preferences.kind_column_visible;
-        self.show_size_column = preferences.size_column_visible;
-        self.preferred_column_width = preferences.column_width;
-        self.git_auto_fetch_enabled = preferences.git_auto_fetch;
-        self.git_auto_fetch_minutes = preferences.git_auto_fetch_minutes;
-        if let Ok(profiles) = load_agent_profiles() {
-            self.apply_agent_profiles(profiles, cx);
-        }
-        self.start_device_watcher(cx);
-        self.start_directory_watcher(cx);
-        self.start_git_auto_fetch(self.git_auto_fetch_enabled, self.git_auto_fetch_minutes, cx);
+        // Paint and start loading the tab immediately. Shared preference,
+        // favorite, and Agent profile reads run off the UI thread so opening
+        // or switching to a tab can never wait on unrelated Core work.
         let initial_file = self.pending_file_selection.clone();
         self.request_load_with_file_selection(
             self.current_dir.clone(),
@@ -1374,7 +1404,46 @@ impl KiteApp {
             window,
             cx,
         );
-        kite_core::perf_trace::mark("windows.app_model_ready");
+        self.start_device_watcher(cx);
+        self.start_directory_watcher(cx);
+        cx.spawn(async move |this, cx| {
+            let metadata = cx
+                .background_spawn(async {
+                    (
+                        build_quick_links(),
+                        ui_preferences::load_favorites(),
+                        ui_preferences::load_ui_preferences(),
+                        load_agent_profiles().ok(),
+                    )
+                })
+                .await;
+            let (quick_links, favorites, preferences, profiles) = metadata;
+            let _ = this.update(cx, |this, cx| {
+                this.quick_links = quick_links;
+                this.favorites = favorites;
+                this.show_sidebar = preferences.sidebar_visible;
+                this.appearance_preference = preferences.appearance;
+                this.show_preview = preferences.preview_visible;
+                this.show_column_details = preferences.column_details_visible;
+                this.show_date_column = preferences.date_column_visible;
+                this.show_kind_column = preferences.kind_column_visible;
+                this.show_size_column = preferences.size_column_visible;
+                this.preferred_column_width = preferences.column_width;
+                this.git_auto_fetch_enabled = preferences.git_auto_fetch;
+                this.git_auto_fetch_minutes = preferences.git_auto_fetch_minutes;
+                if let Some(profiles) = profiles {
+                    this.apply_agent_profiles(profiles, cx);
+                }
+                this.start_git_auto_fetch(
+                    this.git_auto_fetch_enabled,
+                    this.git_auto_fetch_minutes,
+                    cx,
+                );
+                cx.notify();
+            });
+            kite_core::perf_trace::mark("windows.app_model_ready");
+        })
+        .detach();
     }
 
     pub(crate) fn session_tab(&self) -> crate::windows_capability_ui::SessionTab {
@@ -1405,6 +1474,8 @@ impl KiteApp {
                 show_path_bar,
                 clipboard,
                 activate_startup: true,
+                preferences: None,
+                agent_profiles: None,
             },
             window,
             cx,
@@ -1423,6 +1494,8 @@ impl KiteApp {
             show_path_bar,
             clipboard,
             activate_startup,
+            preferences: seeded_preferences,
+            agent_profiles: seeded_agent_profiles,
         } = init;
         let quick_links = if activate_startup {
             build_quick_links()
@@ -1455,11 +1528,13 @@ impl KiteApp {
                 .placeholder("搜索此分栏")
                 .clean_on_escape()
         });
-        let ui_preferences = if activate_startup {
-            ui_preferences::load_ui_preferences()
-        } else {
-            ui_preferences::UiPreferences::default()
-        };
+        let ui_preferences = seeded_preferences.unwrap_or_else(|| {
+            if activate_startup {
+                ui_preferences::load_ui_preferences()
+            } else {
+                ui_preferences::UiPreferences::default()
+            }
+        });
         let table = cx.new(|cx| {
             TableState::new(
                 FileTableDelegate::new(
@@ -1475,22 +1550,30 @@ impl KiteApp {
             .row_selectable(true)
             .sortable(true)
         });
-        let agent_profiles = if activate_startup {
-            load_agent_profiles().unwrap_or_else(|_| AgentProfileSnapshot {
-                schema_version: 1,
-                profiles: Vec::new(),
-                default_profile_id: None,
-                warning: None,
-            })
-        } else {
-            AgentProfileSnapshot {
-                schema_version: 1,
-                profiles: Vec::new(),
-                default_profile_id: None,
-                warning: None,
+        let agent_profiles = seeded_agent_profiles.unwrap_or_else(|| {
+            if activate_startup {
+                load_agent_profiles().unwrap_or_else(|_| AgentProfileSnapshot {
+                    schema_version: 1,
+                    profiles: Vec::new(),
+                    default_profile_id: None,
+                    warning: None,
+                })
+            } else {
+                AgentProfileSnapshot {
+                    schema_version: 1,
+                    profiles: Vec::new(),
+                    default_profile_id: None,
+                    warning: None,
+                }
             }
-        };
-        let agent_panel = cx.new(|cx| AgentPanel::new(window, cx, agent_profiles.clone()));
+        });
+        let agent_panel = cx.new(|cx| {
+            if activate_startup {
+                AgentPanel::new(window, cx, agent_profiles.clone())
+            } else {
+                AgentPanel::new_deferred(window, cx, agent_profiles.clone())
+            }
+        });
         let agent_inspector_panel =
             cx.new(|cx| AgentInspectorPanel::new(agent_panel.clone(), window, cx));
 

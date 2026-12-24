@@ -154,6 +154,27 @@ impl AgentPanel {
         cx: &mut Context<Self>,
         agent_profiles: AgentProfileSnapshot,
     ) -> Self {
+        Self::new_with_restore(window, cx, agent_profiles, true)
+    }
+
+    /// Constructs the panel without touching the Core session store.
+    ///
+    /// Used by deferred/new tabs so opening a tab never waits on shared Core
+    /// work or replays another tab's conversation synchronously on the UI thread.
+    pub(crate) fn new_deferred(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        agent_profiles: AgentProfileSnapshot,
+    ) -> Self {
+        Self::new_with_restore(window, cx, agent_profiles, false)
+    }
+
+    fn new_with_restore(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        agent_profiles: AgentProfileSnapshot,
+        restore_session: bool,
+    ) -> Self {
         let prompt_input = cx.new(|cx| {
             let placeholder = if cfg!(target_os = "macos") {
                 "向 Agent 询问当前目录，⌘↩ 发送"
@@ -211,7 +232,9 @@ impl AgentPanel {
             poll_task: Task::ready(()),
             _prompt_subscription: prompt_subscription,
         };
-        panel.restore_session(window, cx);
+        if restore_session {
+            panel.restore_session(window, cx);
+        }
         panel
     }
 

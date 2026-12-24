@@ -137,6 +137,10 @@ static UPDATE_CORE: OnceLock<CoreClient> = OnceLock::new();
 // Settings reads/writes are tiny local operations and must stay responsive
 // even while file, preview, or update work is using the main UI client.
 static SETTINGS_CORE: OnceLock<CoreClient> = OnceLock::new();
+// Session snapshots are written on tab changes. Keep that synchronous write off
+// the shared file/preview client so a busy background operation cannot make a
+// new tab appear frozen.
+static SESSION_CORE: OnceLock<CoreClient> = OnceLock::new();
 static NEXT_UI_REQUEST: AtomicU64 = AtomicU64::new(1);
 
 fn core() -> &'static CoreClient {
@@ -149,6 +153,10 @@ fn update_core() -> &'static CoreClient {
 
 fn settings_core() -> &'static CoreClient {
     SETTINGS_CORE.get_or_init(CoreClient::new)
+}
+
+fn session_core() -> &'static CoreClient {
+    SESSION_CORE.get_or_init(CoreClient::new)
 }
 fn next_id(prefix: &str) -> String {
     let sequence = NEXT_UI_REQUEST.fetch_add(1, Ordering::Relaxed);
@@ -238,8 +246,8 @@ fn read_vcs_tool(tool: &str, arguments: Value) -> Result<Value, String> {
 fn read_vcs_request(request: CoreRequest) -> Result<Value, String> {
     read_vcs_core_request(request).map_err(error_text)
 }
-fn write(request: CoreRequest) -> Result<CoreResult, String> {
-    core()
+fn write_on(client: &CoreClient, request: CoreRequest) -> Result<CoreResult, String> {
+    client
         .invoke_request_with_context(
             request,
             ExecutionContext {
@@ -250,6 +258,9 @@ fn write(request: CoreRequest) -> Result<CoreResult, String> {
             },
         )
         .map_err(error_text)
+}
+fn write(request: CoreRequest) -> Result<CoreResult, String> {
+    write_on(core(), request)
 }
 fn unix_ms_now() -> u64 {
     SystemTime::now()
@@ -3538,10 +3549,13 @@ pub fn restore_warning_message(warnings: &[String]) -> Option<String> {
 }
 pub fn save_session(state: &mut SessionState) -> Result<(), String> {
     let value = json!({ "schema_version": SESSION_SCHEMA_VERSION, "active_tab": state.active_tab, "tabs": state.tabs, "workbench_tabs": state.workbench_tabs, "active_workbench_tab": state.active_workbench_tab, "git_client_windows": state.git_client_windows });
-    let result = write(CoreRequest::SessionSave {
-        expected_revision: state.revision.clone(),
-        session: value,
-    })?;
+    let result = write_on(
+        session_core(),
+        CoreRequest::SessionSave {
+            expected_revision: state.revision.clone(),
+            session: value,
+        },
+    )?;
     state.revision = result
         .data
         .get("session")
@@ -6046,10 +6060,13 @@ pub fn git_adopt_partial_clone(path: &Path, target: &Path) -> Result<(), GitFail
 mod tests {
     use super::*;
     #[test]
-    fn updater_and_settings_use_isolated_core_clients() {
+    fn updater_settings_and_session_use_isolated_core_clients() {
         assert!(!std::ptr::eq(core(), update_core()));
         assert!(!std::ptr::eq(core(), settings_core()));
+        assert!(!std::ptr::eq(core(), session_core()));
         assert!(!std::ptr::eq(update_core(), settings_core()));
+        assert!(!std::ptr::eq(update_core(), session_core()));
+        assert!(!std::ptr::eq(settings_core(), session_core()));
     }
 
     #[test]

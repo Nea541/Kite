@@ -1376,8 +1376,10 @@ impl SettingsCapability {
             .as_ref()
             .is_none_or(|before| !session_content_equal(before, &document));
         if !content_changed {
-            loaded.document = Some(document);
-            loaded.found = true;
+            // Preserve the canonical on-disk document and its revision. The
+            // incoming legacy payload does not carry a revision, so replacing
+            // the loaded document here would downgrade it to `rev_legacy` and
+            // make every following autosave fail with a false conflict.
             return Ok((session_success_data(&loaded, true), false));
         }
         document.revision = self.next_revision("session");

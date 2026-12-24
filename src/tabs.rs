@@ -50,6 +50,7 @@ pub struct KiteWindow {
     restored_git_client_windows: Vec<GitClientWindowSessionDto>,
     status_message: Option<SharedString>,
     restore_warning: Option<SharedString>,
+    session_revision: Option<String>,
     last_persisted_session: Option<SessionStateDto>,
     _documents_subscription: Subscription,
     _documents_close_subscription: Subscription,
@@ -72,6 +73,7 @@ impl KiteWindow {
             None
         };
         let restored = restored_session.as_ref().map(|loaded| &loaded.state);
+        let restored_session_revision = restored.and_then(|state| state.revision.clone());
         let documents_tab = restored
             .as_ref()
             .and_then(|state| {
@@ -119,6 +121,7 @@ impl KiteWindow {
             restored_git_client_windows,
             status_message: None,
             restore_warning: None,
+            session_revision: restored_session_revision,
             last_persisted_session: None,
             _documents_subscription: documents_subscription,
             _documents_close_subscription: documents_close_subscription,
@@ -263,10 +266,7 @@ impl KiteWindow {
         }
         let documents_tab = self.documents.read(cx).workbench_tab();
         let mut state = SessionStateDto {
-            revision: self
-                .last_persisted_session
-                .as_ref()
-                .and_then(|state| state.revision.clone()),
+            revision: self.session_revision.clone(),
             active_tab: self
                 .active_files_index
                 .min(self.files_tabs.len().saturating_sub(1)) as u32,
@@ -291,6 +291,9 @@ impl KiteWindow {
             return;
         }
         if session::save_session(&mut state).is_ok() {
+            if state.revision.is_some() {
+                self.session_revision = state.revision.clone();
+            }
             self.last_persisted_session = Some(state);
         }
     }
@@ -345,6 +348,19 @@ impl KiteWindow {
         cx: &mut App,
     ) -> Entity<KiteApp> {
         cx.new(|cx| KiteApp::new_at(path, clipboard, window, cx))
+    }
+
+    fn create_deferred_tab(
+        path: PathBuf,
+        clipboard: SharedClipboard,
+        preferences: crate::windows_capability_ui::UiPreferences,
+        agent_profiles: crate::windows_capability_ui::AgentProfileSnapshot,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<KiteApp> {
+        cx.new(|cx| {
+            KiteApp::new_deferred_at(path, clipboard, preferences, agent_profiles, window, cx)
+        })
     }
 
     fn subscribe_files_tab(
@@ -569,7 +585,28 @@ impl KiteWindow {
     }
 
     fn open_file_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let view = Self::create_tab(path, self.clipboard.clone(), window, cx);
+        let (preferences, agent_profiles) = self
+            .active_files_view()
+            .map(|view| view.read(cx).deferred_tab_seed(cx))
+            .unwrap_or_else(|| {
+                (
+                    crate::windows_capability_ui::UiPreferences::default(),
+                    crate::windows_capability_ui::AgentProfileSnapshot {
+                        schema_version: 1,
+                        profiles: Vec::new(),
+                        default_profile_id: None,
+                        warning: None,
+                    },
+                )
+            });
+        let view = Self::create_deferred_tab(
+            path,
+            self.clipboard.clone(),
+            preferences,
+            agent_profiles,
+            window,
+            cx,
+        );
         self.attach_files_tab(view, window, cx);
         self.activate_files_tab(self.files_tabs.len() - 1, window, cx);
     }
@@ -586,10 +623,12 @@ impl KiteWindow {
     }
 
     fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        kite_core::perf_trace::mark("windows.new_tab_requested");
         let path = self
             .active_files_path(cx)
             .unwrap_or_else(KiteApp::default_directory);
         self.open_file_tab(path, window, cx);
+        kite_core::perf_trace::mark("windows.new_tab_ready");
     }
 
     fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
