@@ -674,6 +674,7 @@ impl KiteWindow {
             .icon(IconName::ChevronLeft)
             .tooltip("返回文件")
             .accessibility_label("返回文件")
+            .occlude()
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.set_mode(WorkbenchTabKind::Files, window, cx);
             }))
@@ -725,6 +726,9 @@ impl KiteWindow {
         let foreground = cx.theme().foreground;
         let primary = cx.theme().primary;
 
+        // The enclosing TitleBar registers a native drag hitbox. Interactive
+        // children must occlude it so Windows hit-testing returns HTCLIENT and
+        // delivers clicks instead of starting a window drag.
         let tabs = self
             .files_tabs
             .iter()
@@ -744,6 +748,7 @@ impl KiteWindow {
                     .pl(px(9.))
                     .pr(if can_close { px(1.) } else { px(9.) })
                     .cursor_pointer()
+                    .occlude()
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.activate_files_tab(index, window, cx);
                     }))
@@ -770,6 +775,7 @@ impl KiteWindow {
                     .mr(px(4.))
                     .rounded(px(5.))
                     .cursor_pointer()
+                    .occlude()
                     .hover(move |style| style.bg(hover_surface))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.close_file_tab(index, window, cx);
@@ -812,13 +818,13 @@ impl KiteWindow {
             .icon(IconName::Plus)
             .tooltip("新建页签")
             .accessibility_label("新建页签")
+            .occlude()
             .on_click(cx.listener(Self::new_file_tab_clicked));
         h_flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .items_center()
-            .gap(px(4.))
             .child(
                 h_flex()
                     .id("kite-tab-scroll")
@@ -829,9 +835,9 @@ impl KiteWindow {
                     .items_center()
                     .overflow_x_scroll()
                     .track_scroll(&self.files_tab_scroll)
-                    .children(tabs),
+                    .children(tabs)
+                    .child(new_tab),
             )
-            .child(new_tab)
             .into_any_element()
     }
 
@@ -845,6 +851,8 @@ impl KiteWindow {
             crate::gpui_theme::TRAFFIC_LIGHT_INSET
         };
 
+        // Keep every clickable top-bar control outside the TitleBar drag
+        // hit-test; see render_files_tabs_strip for the Windows rationale.
         let mut leading = h_flex()
             .flex_1()
             .min_w_0()
@@ -859,6 +867,7 @@ impl KiteWindow {
                     .icon(IconName::PanelLeftOpen)
                     .tooltip("显示侧边栏")
                     .accessibility_label("显示侧边栏")
+                    .occlude()
                     .on_click(cx.listener(Self::reveal_sidebar_clicked)),
             );
         }
