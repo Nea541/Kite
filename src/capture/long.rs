@@ -1231,6 +1231,69 @@ fn copy_axis_segment(
     Ok(())
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LongCaptureArguments {
+    pub action: String,
+    pub operation_id: Option<String>,
+    pub source_id: Option<String>,
+    pub region: Option<CaptureRect>,
+    pub direction: Option<String>,
+    pub mode: Option<String>,
+    pub frame_interval_ms: Option<u64>,
+    pub scroll_amount: Option<u32>,
+    pub max_frames: Option<u32>,
+    pub min_overlap_pixels: Option<u32>,
+    pub fixed_leading_pixels: Option<u32>,
+    pub fixed_trailing_pixels: Option<u32>,
+    pub breakpoint_policy: Option<String>,
+    pub stop_after_duplicate_frames: Option<u32>,
+    pub include_cursor: Option<bool>,
+    pub fixture: Option<LongCaptureFixture>,
+}
+
+impl LongCaptureArguments {
+    pub fn options(&self) -> CaptureResult<LongCaptureOptions> {
+        let defaults = LongCaptureOptions::default();
+        Ok(LongCaptureOptions {
+            direction: self
+                .direction
+                .as_deref()
+                .map(LongCaptureDirection::parse)
+                .transpose()?
+                .unwrap_or(defaults.direction),
+            mode: self
+                .mode
+                .as_deref()
+                .map(LongCaptureMode::parse)
+                .transpose()?
+                .unwrap_or(defaults.mode),
+            frame_interval_ms: self.frame_interval_ms.unwrap_or(defaults.frame_interval_ms),
+            scroll_amount: self.scroll_amount.unwrap_or(defaults.scroll_amount),
+            max_frames: self.max_frames.unwrap_or(defaults.max_frames),
+            min_overlap_pixels: self
+                .min_overlap_pixels
+                .unwrap_or(defaults.min_overlap_pixels),
+            fixed_leading_pixels: self
+                .fixed_leading_pixels
+                .unwrap_or(defaults.fixed_leading_pixels),
+            fixed_trailing_pixels: self
+                .fixed_trailing_pixels
+                .unwrap_or(defaults.fixed_trailing_pixels),
+            breakpoint_policy: self
+                .breakpoint_policy
+                .as_deref()
+                .map(LongCaptureBreakpointPolicy::parse)
+                .transpose()?
+                .unwrap_or(defaults.breakpoint_policy),
+            stop_after_duplicate_frames: self
+                .stop_after_duplicate_frames
+                .unwrap_or(defaults.stop_after_duplicate_frames),
+            include_cursor: self.include_cursor.unwrap_or(defaults.include_cursor),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1563,68 +1626,5 @@ mod tests {
         assert_eq!((image.width(), image.height()), (10, 22));
         assert_eq!(image.get_pixel(0, 0).0, [1, 2, 3, 255]);
         assert_eq!(image.get_pixel(0, 21).0, [9, 8, 7, 255]);
-    }
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct LongCaptureArguments {
-    pub action: String,
-    pub operation_id: Option<String>,
-    pub source_id: Option<String>,
-    pub region: Option<CaptureRect>,
-    pub direction: Option<String>,
-    pub mode: Option<String>,
-    pub frame_interval_ms: Option<u64>,
-    pub scroll_amount: Option<u32>,
-    pub max_frames: Option<u32>,
-    pub min_overlap_pixels: Option<u32>,
-    pub fixed_leading_pixels: Option<u32>,
-    pub fixed_trailing_pixels: Option<u32>,
-    pub breakpoint_policy: Option<String>,
-    pub stop_after_duplicate_frames: Option<u32>,
-    pub include_cursor: Option<bool>,
-    pub fixture: Option<LongCaptureFixture>,
-}
-
-impl LongCaptureArguments {
-    pub fn options(&self) -> CaptureResult<LongCaptureOptions> {
-        let defaults = LongCaptureOptions::default();
-        Ok(LongCaptureOptions {
-            direction: self
-                .direction
-                .as_deref()
-                .map(LongCaptureDirection::parse)
-                .transpose()?
-                .unwrap_or(defaults.direction),
-            mode: self
-                .mode
-                .as_deref()
-                .map(LongCaptureMode::parse)
-                .transpose()?
-                .unwrap_or(defaults.mode),
-            frame_interval_ms: self.frame_interval_ms.unwrap_or(defaults.frame_interval_ms),
-            scroll_amount: self.scroll_amount.unwrap_or(defaults.scroll_amount),
-            max_frames: self.max_frames.unwrap_or(defaults.max_frames),
-            min_overlap_pixels: self
-                .min_overlap_pixels
-                .unwrap_or(defaults.min_overlap_pixels),
-            fixed_leading_pixels: self
-                .fixed_leading_pixels
-                .unwrap_or(defaults.fixed_leading_pixels),
-            fixed_trailing_pixels: self
-                .fixed_trailing_pixels
-                .unwrap_or(defaults.fixed_trailing_pixels),
-            breakpoint_policy: self
-                .breakpoint_policy
-                .as_deref()
-                .map(LongCaptureBreakpointPolicy::parse)
-                .transpose()?
-                .unwrap_or(defaults.breakpoint_policy),
-            stop_after_duplicate_frames: self
-                .stop_after_duplicate_frames
-                .unwrap_or(defaults.stop_after_duplicate_frames),
-            include_cursor: self.include_cursor.unwrap_or(defaults.include_cursor),
-        })
     }
 }
