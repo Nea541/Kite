@@ -6,6 +6,7 @@ struct KiteColumnBrowser: View {
     @ObservedObject var model: KiteModel
     @Binding var showsPreview: Bool
     @Binding var rightPaneMode: KiteRightPaneMode
+    @Binding var focusedEntryPath: String?
     @EnvironmentObject private var agent: KiteAgentPanelModel
     private var showsColumnDetails: Bool {
         get { model.preferences.columnDetailsVisible }
@@ -221,6 +222,7 @@ struct KiteColumnBrowser: View {
             column: column,
             index: index,
             isActive: isActive,
+            focusedEntryPath: $focusedEntryPath,
             showsDetails: showsColumnDetails && isActive,
             showsDateColumn: dateColumnBinding,
             showsKindColumn: kindColumnBinding,
@@ -292,7 +294,9 @@ struct KiteColumnBrowser: View {
                 showsPreview = false
             }
         case .preview:
-            let selectedEntries = model.selectedColumnEntries
+            let selectedEntries = model.selectedEntriesForInspector(
+                focusedPath: focusedEntryPath
+            )
             if selectedEntries.count > 1 {
                 KiteMultiSelectionPreviewPane(
                     model: model,
@@ -304,7 +308,7 @@ struct KiteColumnBrowser: View {
                         showsPreview = false
                     }
                 )
-            } else if let selectedEntry = model.selectedColumnEntry {
+            } else if let selectedEntry = selectedEntries.first {
                 KitePreviewPane(
                     model: model,
                     entry: selectedEntry,
@@ -692,6 +696,7 @@ private struct KiteBrowserColumn: View {
     let column: BrowserColumn
     let index: Int
     let isActive: Bool
+    @Binding var focusedEntryPath: String?
     let showsDetails: Bool
     @Binding var showsDateColumn: Bool
     @Binding var showsKindColumn: Bool
@@ -943,6 +948,7 @@ private struct KiteBrowserColumn: View {
                 columnIndex: index,
                 columnPath: column.path,
                 isSelected: column.selectedPaths.contains(entry.path),
+                focusedEntryPath: $focusedEntryPath,
                 searchQuery: column.searchQuery,
                 showsDetails: showsDetails,
                 showsDateColumn: showsDateColumn,
@@ -1292,6 +1298,7 @@ private struct KiteBrowserRow: View {
     let columnIndex: Int
     let columnPath: String
     let isSelected: Bool
+    @Binding var focusedEntryPath: String?
     let searchQuery: String?
     let showsDetails: Bool
     let showsDateColumn: Bool
@@ -1303,11 +1310,16 @@ private struct KiteBrowserRow: View {
 
     var body: some View {
         Button {
+            // A plain SwiftUI button click does not resign a focused search
+            // field on macOS. End text editing first so keyboard focus belongs
+            // to the selected browser row again.
+            NSApp.keyWindow?.makeFirstResponder(nil)
             model.select(
                 column: columnIndex,
                 entry: entry,
                 modifiers: NSEvent.modifierFlags
             )
+            focusedEntryPath = entry.path
         } label: {
             HStack(spacing: showsDetails ? KiteColumnDetailsLayout.spacing : 7) {
                 nameCell

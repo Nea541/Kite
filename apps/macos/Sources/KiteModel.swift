@@ -1250,6 +1250,21 @@ final class KiteModel: ObservableObject {
         return column.entries.filter { column.selectedPaths.contains($0.path) }
     }
 
+    func isBrowserEntrySelected(path: String) -> Bool {
+        columns.contains { $0.selectedPaths.contains(path) }
+    }
+
+    func selectedEntriesForInspector(focusedPath: String?) -> [BrowserEntry] {
+        if let focusedPath,
+           let column = columns.first(where: { $0.selectedPaths.contains(focusedPath) }) {
+            let focusedEntries = column.entries.filter { column.selectedPaths.contains($0.path) }
+            if !focusedEntries.isEmpty {
+                return focusedEntries
+            }
+        }
+        return selectedColumnEntries
+    }
+
     func selectedColumnEntries(in columnIndex: Int) -> [BrowserEntry] {
         guard columns.indices.contains(columnIndex) else { return [] }
         let column = columns[columnIndex]

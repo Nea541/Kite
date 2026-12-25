@@ -476,6 +476,22 @@ enum KiteFileCurtainIndex {
     }
 }
 
+enum KiteMainWindowTabShortcut: Equatable {
+    case inspector
+    case staging
+
+    /// Resolve an unmodified Tab / Shift+Tab only while a selected browser item
+    /// owns focus. When no item is focused, return nil so AppKit keeps its
+    /// standard accessibility Tab traversal.
+    static func parse(event: NSEvent, hasFocusedSelection: Bool) -> KiteMainWindowTabShortcut? {
+        guard hasFocusedSelection, event.type == .keyDown else { return nil }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard event.keyCode == 48 || event.charactersIgnoringModifiers == "\t" else { return nil }
+        guard flags.subtracting([.shift, .capsLock]).isEmpty else { return nil }
+        return flags.contains(.shift) ? .staging : .inspector
+    }
+}
+
 enum KiteFileSessionTabShortcut: Equatable {
     case index(Int)
     case cycle(forward: Bool)

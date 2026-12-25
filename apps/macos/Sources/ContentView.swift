@@ -53,6 +53,8 @@ struct ContentView: View {
     @State private var rightPaneMode: KiteRightPaneMode = .preview
     @State private var isEditingAddress = false
     @FocusState private var addressFocused: Bool
+    @FocusState private var toolbarSearchFocused: Bool
+    @State private var focusedBrowserEntryPath: String?
 
     init(model: KiteModel, embedsInWorkbench: Bool = false) {
         self.model = model
@@ -74,7 +76,10 @@ struct ContentView: View {
                             : 0
                     )
                 }
-                KiteGlobalKeyboardMonitor(handler: handleKeyboardEvent)
+                KiteGlobalKeyboardMonitor(
+                    handler: handleKeyboardEvent,
+                    mouseDownHandler: handleGlobalMouseDown
+                )
             }
             .onAppear(perform: handleAppear)
             .onChange(of: model.focusedAddressRequest) { _ in
@@ -83,6 +88,21 @@ struct ContentView: View {
             .onChange(of: model.currentPath) { _ in
                 v2.synchronize(model: model)
                 synchronizeAgentContext()
+            }
+            .onChange(of: focusedBrowserEntryPath) { path in
+                guard path != nil else { return }
+                toolbarSearchFocused = false
+                addressFocused = false
+            }
+            .onChange(of: toolbarSearchFocused) { focused in
+                if focused {
+                    focusedBrowserEntryPath = nil
+                }
+            }
+            .onChange(of: addressFocused) { focused in
+                if focused {
+                    focusedBrowserEntryPath = nil
+                }
             }
             .onChange(of: model.tabs.map(\.id)) { _ in
                 v2.synchronize(model: model)
@@ -198,12 +218,39 @@ struct ContentView: View {
             }
         }
 
+        if let shortcut = KiteMainWindowTabShortcut.parse(
+            event: event,
+            hasFocusedSelection: hasFocusedBrowserSelection(in: event)
+        ) {
+            switch shortcut {
+            case .inspector:
+                rightPaneMode = .preview
+                showsPreview = true
+            case .staging:
+                v2.extensionWorkspace.expand()
+            }
+            return true
+        }
+
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags == [.command, .shift],
            event.charactersIgnoringModifiers?.lowercased() == "a" {
             return v2.addCurrentSelectionToStaging()
         }
         return model.handleGlobalKey(event)
+    }
+
+    private func handleGlobalMouseDown(_: NSEvent) {
+        focusedBrowserEntryPath = nil
+    }
+
+    private func hasFocusedBrowserSelection(in event: NSEvent) -> Bool {
+        guard let focusedPath = focusedBrowserEntryPath,
+              model.isBrowserEntrySelected(path: focusedPath) else {
+            return false
+        }
+        guard let responder = event.window?.firstResponder else { return true }
+        return !(responder is NSTextView || responder is NSTextField || responder is NSSearchField)
     }
 
     private var sidebarColumn: some View {
@@ -255,7 +302,8 @@ struct ContentView: View {
                             KiteColumnBrowser(
                                 model: model,
                                 showsPreview: showsPreviewBinding,
-                                rightPaneMode: $rightPaneMode
+                                rightPaneMode: $rightPaneMode,
+                                focusedEntryPath: $focusedBrowserEntryPath
                             )
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
@@ -313,7 +361,7 @@ struct ContentView: View {
             toolbarActionIsland
             toolbarMoreMenu
 
-            KiteToolbarSearchField(model: model)
+            KiteToolbarSearchField(model: model, focused: $toolbarSearchFocused)
                 .frame(minWidth: 190, idealWidth: 235, maxWidth: 280)
         }
         .padding(.horizontal, 10)
@@ -911,7 +959,7 @@ struct ContentView: View {
 
 private struct KiteToolbarSearchField: View {
     @ObservedObject var model: KiteModel
-    @FocusState private var focused: Bool
+    @FocusState.Binding var focused: Bool
 
     private var isSearching: Bool {
         model.activeColumnSearchPath != nil

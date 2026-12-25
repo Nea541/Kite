@@ -149,9 +149,32 @@ struct KiteFileSessionTabsSmoke {
         let commandDigit = keyEvent(characters: "2", keyCode: 19, flags: [.command])
         let commandTab = keyEvent(characters: "\t", keyCode: 48, flags: [.command])
         let reverseTab = keyEvent(characters: "\t", keyCode: 48, flags: [.command, .shift])
+        let plainTab = keyEvent(characters: "\t", keyCode: 48, flags: [])
+        let shiftTab = keyEvent(characters: "\t", keyCode: 48, flags: [.shift])
+        let optionTab = keyEvent(characters: "\t", keyCode: 48, flags: [.option])
         expect(KiteFileSessionTabShortcut.parse(event: commandDigit) == .index(1), "Command+2 event mapping failed")
         expect(KiteFileSessionTabShortcut.parse(event: commandTab) == .cycle(forward: true), "Command+Tab event mapping failed")
         expect(KiteFileSessionTabShortcut.parse(event: reverseTab) == .cycle(forward: false), "Command+Shift+Tab event mapping failed")
+        expect(
+            KiteMainWindowTabShortcut.parse(event: plainTab, hasFocusedSelection: true) == .inspector,
+            "Tab on a focused selection must open the inspector"
+        )
+        expect(
+            KiteMainWindowTabShortcut.parse(event: shiftTab, hasFocusedSelection: true) == .staging,
+            "Shift+Tab on a focused selection must open staging"
+        )
+        expect(
+            KiteMainWindowTabShortcut.parse(event: plainTab, hasFocusedSelection: false) == nil,
+            "Tab without a focused selection must remain accessibility traversal"
+        )
+        expect(
+            KiteMainWindowTabShortcut.parse(event: optionTab, hasFocusedSelection: true) == nil,
+            "modified Tab shortcuts must remain available to the system"
+        )
+        expect(
+            KiteMainWindowTabShortcut.parse(event: commandTab, hasFocusedSelection: true) == nil,
+            "Command+Tab must stay on the file-session tab shortcut path"
+        )
     }
 
     @MainActor
