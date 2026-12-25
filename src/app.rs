@@ -4079,7 +4079,7 @@ impl KiteApp {
                     failures.push(error);
                 }
                 for path in external {
-                    if let Err(error) = kite_core::fs::open_file(&path) {
+                    if let Err(error) = crate::windows_capability_ui::open_file(&path) {
                         failures.push(format!("无法使用系统程序打开 {}：{error}", path.display()));
                     }
                 }
@@ -8463,7 +8463,7 @@ impl KiteApp {
                             let result = if shell_fs::is_shell_namespace_path(&video_path) {
                                 shell_fs::open_item(&video_path)
                             } else {
-                                kite_core::fs::open_file(&video_path)
+                                crate::windows_capability_ui::open_file(&video_path)
                                     .map_err(|error| format!("无法打开视频：{error}"))
                             };
                             match result {

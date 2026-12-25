@@ -2076,13 +2076,13 @@ impl MindmapWindow {
                         .unwrap_or_else(|| Path::new("."))
                         .join(path)
                 };
-                kite_core::fs::open_file(&path)
+                crate::windows_capability_ui::open_file(&path)
                     .map_err(|error| format!("无法打开本地附件：{error}"))
             }
             Ok(mindmap_content_ui::MindmapHrefTarget::CoreResource(_)) => self
                 .materialize_core_attachment(attachment)
                 .and_then(|path| {
-                    kite_core::fs::open_file(&path)
+                    crate::windows_capability_ui::open_file(&path)
                         .map_err(|error| format!("无法打开 Core 附件资源：{error}"))
                 }),
             Err(error) => Err(error.to_string()),

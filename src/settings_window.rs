@@ -3,7 +3,6 @@ use std::path::PathBuf;
 
 use crate::app::KiteApp;
 use crate::update_center::{self, SettingsUpdateState, UpdateDownloadProgress};
-use crate::update_route::validate_update_route;
 use crate::windows_capability_ui::{
     self as ui_preferences, AgentCapabilities, AgentConnectionResult, AgentConnectionStatus,
     AgentDiagnostics, AgentEnvironmentVariable, AgentProfile, AgentProfileSnapshot, AgentTransport,
@@ -1744,7 +1743,9 @@ impl SettingsWindow {
                                     let directory = std::path::Path::new(&config_path)
                                         .parent()
                                         .unwrap_or_else(|| std::path::Path::new("."));
-                                    if let Err(error) = kite_core::fs::open_file(directory) {
+                                    if let Err(error) =
+                                        crate::windows_capability_ui::open_file(directory)
+                                    {
                                         this.agent_message =
                                             Some(format!("无法打开配置目录：{error}").into());
                                         cx.notify();
@@ -3195,7 +3196,7 @@ impl SettingsWindow {
             .clone()
             .expect("update route input is initialized");
         let route_value = route_input_entity.read(cx).value().to_string();
-        let route_notice = validate_update_route(&route_value)
+        let route_notice = ui_preferences::validate_update_route(&route_value)
             .err()
             .map(|error| (format!("下载路线无效：{error}").into(), true))
             .or_else(|| {
@@ -3944,5 +3945,6 @@ fn open_update_log() -> Result<(), String> {
         .map_err(|error| format!("无法创建更新诊断日志目录：{error}"))?;
     let log = updates.join("update.log");
     let target: PathBuf = if log.is_file() { log } else { updates };
-    kite_core::fs::open_file(&target).map_err(|error| format!("无法打开更新诊断日志：{error}"))
+    crate::windows_capability_ui::open_file(&target)
+        .map_err(|error| format!("无法打开更新诊断日志：{error}"))
 }

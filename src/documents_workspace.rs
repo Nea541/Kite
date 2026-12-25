@@ -649,7 +649,7 @@ impl DocumentsWorkspace {
                 "text" | "image" | "video" | "mindmap"
             )
         {
-            kite_core::fs::open_file(path)?;
+            crate::windows_capability_ui::open_file(path)?;
             return Ok(OpenDocumentOutcome::External);
         }
 
@@ -680,7 +680,7 @@ impl DocumentsWorkspace {
         let prepared_session = resolution.session;
         let Some(view) = Self::create_view(&document, &self.registry, prepared_session, window, cx)
         else {
-            kite_core::fs::open_file(path)?;
+            crate::windows_capability_ui::open_file(path)?;
             return Ok(OpenDocumentOutcome::External);
         };
         let subscriptions = Self::subscribe_document(&view, window, cx);

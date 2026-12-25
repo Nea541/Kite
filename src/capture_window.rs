@@ -5436,7 +5436,7 @@ impl GifCaptureWindow {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    kite_core::fs::open_file(&path)
+                    crate::windows_capability_ui::open_file(&path)
                         .map_err(|error| format!("无法打开 GIF：{error}"))
                 })
                 .await;

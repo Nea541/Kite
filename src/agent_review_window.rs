@@ -91,7 +91,7 @@ impl AgentReviewWindow {
     }
 
     fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        match kite_core::fs::open_file(&path) {
+        match crate::windows_capability_ui::open_file(&path) {
             Ok(()) => {
                 self.error = None;
                 self.notice = Some("已交给默认应用打开".into());

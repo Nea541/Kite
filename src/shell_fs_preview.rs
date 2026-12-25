@@ -131,5 +131,6 @@ pub(crate) fn is_directory(path: &Path) -> bool {
 }
 
 pub(crate) fn open_item(path: &Path) -> Result<(), String> {
-    kite_core::fs::open_file(path).map_err(|error| format!("无法打开 {}：{error}", path.display()))
+    crate::windows_capability_ui::open_file(path)
+        .map_err(|error| format!("无法打开 {}：{error}", path.display()))
 }

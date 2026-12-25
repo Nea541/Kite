@@ -651,7 +651,7 @@ impl KiteWindow {
         } else if is_documents_workspace_path(&path) {
             open_documents_window(vec![path], None, cx).map(|()| None)
         } else {
-            kite_core::fs::open_file(&path)
+            crate::windows_capability_ui::open_file(&path)
                 .map(|()| Some("该格式由系统默认程序打开。"))
                 .map_err(|error| format!("无法使用系统默认程序打开文件：{error}"))
         };

@@ -19,9 +19,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui_kit::*;
 use serde_json::Value;
 
-use crate::update_route::validate_update_route;
 use crate::windows_capability_ui::{
     self, UiCapabilityError, UpdaterCheckUi, UpdaterOperationUi, UpdaterRouteUi, update_notes,
+    validate_update_route,
 };
 
 const AUTO_CHECK_STARTUP_DELAY: Duration = Duration::from_secs(15);

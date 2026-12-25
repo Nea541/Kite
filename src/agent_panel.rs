@@ -5,7 +5,7 @@ use crate::actions::{AgentPromptFocusNext, AgentPromptFocusPrev};
 use crate::app::KiteApp;
 use crate::windows_capability_ui::{
     self as ui_preferences, AgentContext, AgentContextMode, AgentConversation, AgentLaunchRequest,
-    AgentMessage, AgentMessageRole, AgentPath, AgentPermissionDecision, AgentProfile,
+    AgentMessage, AgentMessageRole, AgentPath, AgentPermissionDecision, AgentPreset, AgentProfile,
     AgentProfileSnapshot, AgentRuntimeSnapshot, AgentRuntimeState, AgentSessionPhase,
     AgentWorkingDirectoryStatus, PermissionPolicy, WorkingDirectoryPolicy,
 };
@@ -588,11 +588,17 @@ impl AgentPanel {
     }
 
     fn add_agent_preset(&mut self, preset_id: &str, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(preset) = kite_core::agent::agent_presets()
-            .into_iter()
-            .find(|preset| preset.id == preset_id)
+        let presets = match ui_preferences::load_agent_presets() {
+            Ok(presets) => presets,
+            Err(error) => {
+                self.notice = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        if let Some(preset) = presets.iter().find(|preset| preset.id == preset_id)
             && let Some(existing) = self.profiles.profiles.iter().find(|profile| {
-                profile.supports_session() && profile_matches_preset(profile, &preset)
+                profile.supports_session() && profile_matches_preset(profile, preset)
             })
         {
             let profile_id = existing.id.clone();
@@ -600,12 +606,13 @@ impl AgentPanel {
             return;
         }
 
-        let Some(profile) =
-            kite_core::agent::preset_profile(preset_id, kite_core::agent::new_profile_id())
-        else {
-            self.notice = Some("未找到可添加的 Harness 预设".into());
-            cx.notify();
-            return;
+        let profile = match ui_preferences::agent_profile_from_preset(preset_id) {
+            Ok(profile) => profile,
+            Err(_) => {
+                self.notice = Some("未找到可添加的 Harness 预设".into());
+                cx.notify();
+                return;
+            }
         };
         let profile_id = profile.id.clone();
         let label = profile.name.clone();
@@ -2067,7 +2074,8 @@ impl AgentPanel {
                         );
                     }
 
-                    let missing_presets = kite_core::agent::agent_presets()
+                    let missing_presets = ui_preferences::load_agent_presets()
+                        .unwrap_or_default()
                         .into_iter()
                         .filter(|preset| {
                             !profiles.profiles.iter().any(|profile| {
@@ -2788,14 +2796,14 @@ fn agent_harness_icon(profile: Option<&AgentProfile>) -> Icon {
     agent_harness_icon_for_kind(AgentHarnessKind::from_profile(profile))
 }
 
-fn agent_harness_icon_for_preset(preset: &kite_core::agent::AgentPreset) -> Icon {
+fn agent_harness_icon_for_preset(preset: &AgentPreset) -> Icon {
     agent_harness_icon_for_kind(AgentHarnessKind::from_identity(&format!(
         "{} {}",
         preset.id, preset.name
     )))
 }
 
-fn profile_matches_preset(profile: &AgentProfile, preset: &kite_core::agent::AgentPreset) -> bool {
+fn profile_matches_preset(profile: &AgentProfile, preset: &AgentPreset) -> bool {
     if profile.id.eq_ignore_ascii_case(&preset.id)
         || profile.name.eq_ignore_ascii_case(&preset.name)
     {
@@ -2832,7 +2840,7 @@ mod tests {
 
     #[test]
     fn builtin_presets_map_to_official_harness_identity() {
-        let presets = kite_core::agent::agent_presets();
+        let presets = super::ui_preferences::load_agent_presets().expect("built-in presets");
         let claude = presets
             .iter()
             .find(|preset| preset.id == "claude-code-acp")
@@ -2850,15 +2858,13 @@ mod tests {
             AgentHarnessKind::Codex
         );
         let profile =
-            kite_core::agent::preset_profile("codex-acp", kite_core::agent::new_profile_id())
-                .expect("Codex profile");
+            super::ui_preferences::agent_profile_from_preset("codex-acp").expect("Codex profile");
         assert!(profile.supports_session());
         assert!(profile_matches_preset(&profile, codex));
-        assert!(kite_core::agent::preset_profile(
-            "claude-code-acp",
-            kite_core::agent::new_profile_id(),
-        )
-        .is_some_and(|profile| profile.supports_session()));
+        assert!(
+            super::ui_preferences::agent_profile_from_preset("claude-code-acp")
+                .is_ok_and(|profile| profile.supports_session())
+        );
     }
 
     #[test]

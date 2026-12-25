@@ -54,6 +54,7 @@ use kite_core::search_capability::{SearchFiltersRequest, SearchScopeRequest};
 #[cfg(windows)]
 pub use kite_core::tool_registry::{DiscoveredTool, ToolAvailability, ToolCatalogStatus};
 pub use kite_core::tool_registry::{ToolCatalog, ToolPolicy, ToolRole};
+pub use kite_core::update_route::validate_update_route;
 pub use kite_core::workbench::{
     DocumentTab, WORKBENCH_TAB_DOCUMENTS, WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT, WorkbenchTab,
     WorkbenchTabKind, document_paths_equal, plan_restored_files_tabs,
