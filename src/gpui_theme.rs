@@ -26,6 +26,7 @@ pub(crate) fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut
         theme.radius = px(9.);
         theme.radius_lg = px(PANEL_RADIUS);
         theme.shadow = true;
+        theme.focus_ring = true;
         if dark {
             theme.colors.background = rgb(0x1C1D21).into();
             theme.colors.foreground = rgb(0xF5F5F7).into();
@@ -33,6 +34,7 @@ pub(crate) fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut
             theme.colors.muted = rgb(0x2C2D32).into();
             theme.colors.border = rgba(0xFFFFFF1F).into();
             theme.colors.input = rgba(0xFFFFFF24).into();
+            theme.colors.ring = rgb(0x409CFF).into();
             theme.colors.secondary = rgb(0x303136).into();
             theme.colors.secondary_foreground = rgb(0xF5F5F7).into();
             theme.colors.primary = rgb(0x0A84FF).into();
@@ -77,6 +79,7 @@ pub(crate) fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut
             theme.colors.muted = rgb(0xE9EBEF).into();
             theme.colors.border = rgba(0x1D1D1F18).into();
             theme.colors.input = rgba(0x1D1D1F1A).into();
+            theme.colors.ring = rgb(0x0A7AFF).into();
             theme.colors.secondary = rgb(0xE8EBF0).into();
             theme.colors.secondary_foreground = rgb(0x1D1D1F).into();
             theme.colors.primary = rgb(0x0A7AFF).into();
@@ -242,6 +245,14 @@ pub(crate) fn search_surface(cx: &App) -> Hsla {
         rgba(0x1C1C1E99).into()
     } else {
         rgba(0xFFFFFF73).into()
+    }
+}
+
+pub(crate) fn search_active_surface(cx: &App) -> Hsla {
+    if is_dark(cx) {
+        rgba(0x24252AF2).into()
+    } else {
+        rgb(0xFFFFFF).into()
     }
 }
 

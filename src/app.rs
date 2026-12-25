@@ -1676,8 +1676,8 @@ impl KiteApp {
                     if this.active_search.is_none() && this.search_input.read(cx).value().is_empty()
                     {
                         this.search_visible = false;
-                        cx.notify();
                     }
+                    cx.notify();
                 }
                 InputEvent::Change => {}
             },
@@ -1698,7 +1698,7 @@ impl KiteApp {
                         this.schedule_column_search(value, window, cx);
                     }
                 }
-                _ => {}
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
             },
         );
         let table_subscription = cx.subscribe_in(&table, window, Self::on_table_event);
@@ -3771,7 +3771,9 @@ impl KiteApp {
 
     fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.address_editing = true;
+        let current = path_text(&self.current_dir);
         self.address_input.update(cx, |input, cx| {
+            input.set_value(current, window, cx);
             input.select_all(window, cx);
             input.focus(window, cx);
         });
@@ -6602,7 +6604,7 @@ impl KiteApp {
         }
     }
 
-    fn render_toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let can_back = self.history_index > 0;
         let can_forward = self.history_index + 1 < self.history.len();
         let can_up = navigation_parent(&self.current_dir).is_some();
@@ -6614,9 +6616,16 @@ impl KiteApp {
         let git_available = self.current_git_available(cx);
         let loading = self.loading;
         let preview_visible = self.show_preview;
+        let search_focused = self
+            .search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         let control_surface = crate::gpui_theme::control_surface(cx);
         let hover_surface = crate::gpui_theme::hover_surface(cx);
         let hairline = crate::gpui_theme::hairline(cx);
+        let selected_surface = cx.theme().accent;
+        let selected_foreground = cx.theme().accent_foreground;
 
         let navigation_group = h_flex()
             .h(px(TOOLBAR_CONTROL_HEIGHT))
@@ -6802,6 +6811,9 @@ impl KiteApp {
                         "显示检查器"
                     })
                     .selected(preview_visible)
+                    .when(preview_visible, move |this| {
+                        this.bg(selected_surface).text_color(selected_foreground)
+                    })
                     .on_click(
                         cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_preview(cx)),
                     ),
@@ -6877,8 +6889,16 @@ impl KiteApp {
             .small()
             .w(px(240.))
             .rounded(px(9.))
-            .bg(crate::gpui_theme::search_surface(cx))
-            .border_color(crate::gpui_theme::search_border(cx));
+            .bg(if search_focused {
+                crate::gpui_theme::search_active_surface(cx)
+            } else {
+                crate::gpui_theme::search_surface(cx)
+            })
+            .border_color(if search_focused {
+                cx.theme().primary
+            } else {
+                crate::gpui_theme::search_border(cx)
+            });
 
         h_flex()
             .h(px(crate::gpui_theme::TOOLBAR_HEIGHT))
@@ -6927,8 +6947,8 @@ impl KiteApp {
                         .small()
                         .flex_1()
                         .rounded(px(7.))
-                        .bg(crate::gpui_theme::search_surface(cx))
-                        .border_color(crate::gpui_theme::search_border(cx)),
+                        .bg(crate::gpui_theme::search_active_surface(cx))
+                        .border_color(cx.theme().primary),
                 )
                 .into_any_element();
         }
@@ -6950,6 +6970,7 @@ impl KiteApp {
         };
 
         h_flex()
+            .id("address-bar")
             .h(px(crate::gpui_theme::PATH_BAR_HEIGHT))
             .w_full()
             .flex_shrink_0()
@@ -6960,16 +6981,18 @@ impl KiteApp {
             .border_b_1()
             .border_color(crate::gpui_theme::hairline(cx))
             .child(Icon::new(IconName::Route).size(px(13.)).text_color(muted))
-            .child(div().flex_1().min_w_0().child(breadcrumbs))
             .child(
-                Button::new("edit-address")
-                    .ghost()
-                    .compact()
-                    .icon(IconName::Pencil)
-                    .tooltip("编辑路径 (Ctrl+L)")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.focus_address(window, cx)
-                    })),
+                div()
+                    .id("address-bar-activate")
+                    .flex_1()
+                    .min_w_0()
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                        if click_activates_path_editor(event.click_count()) {
+                            cx.stop_propagation();
+                            this.focus_address(window, cx);
+                        }
+                    }))
+                    .child(breadcrumbs),
             )
             .into_any_element()
     }
@@ -7848,8 +7871,13 @@ impl KiteApp {
                         .text_size(px(11.5))
                         .text_color(muted)
                         .hover(move |style| style.bg(hover))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.navigate_from_path_bar(path.clone(), window, cx);
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            if click_activates_path_editor(event.click_count()) {
+                                cx.stop_propagation();
+                                this.focus_address(window, cx);
+                            } else {
+                                this.navigate_from_path_bar(path.clone(), window, cx);
+                            }
                         }))
                         .child(segment.label),
                 );
@@ -9458,6 +9486,11 @@ impl KiteApp {
             header
         });
 
+        let column_search_focused = self
+            .column_search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         let search_bar = search_open.then(|| {
             h_flex()
                 .h(px(COLUMN_SEARCH_HEIGHT))
@@ -9490,8 +9523,16 @@ impl KiteApp {
                         .small()
                         .flex_1()
                         .rounded_md()
-                        .bg(cx.theme().background)
-                        .border_color(cx.theme().border),
+                        .bg(if column_search_focused {
+                            crate::gpui_theme::search_active_surface(cx)
+                        } else {
+                            crate::gpui_theme::search_surface(cx)
+                        })
+                        .border_color(if column_search_focused {
+                            cx.theme().primary
+                        } else {
+                            crate::gpui_theme::search_border(cx)
+                        }),
                 )
                 .into_any_element()
         });
@@ -12701,6 +12742,10 @@ fn column_context_menu_target(pane: &ColumnPane, can_paste: bool) -> ContextMenu
     })
 }
 
+fn click_activates_path_editor(click_count: usize) -> bool {
+    click_count == 2
+}
+
 fn path_segments(
     path: &Path,
     final_is_file: bool,
@@ -13266,7 +13311,7 @@ impl KiteApp {
                     .h_full()
                     .min_w_0()
                     .min_h_0()
-                    .child(self.render_toolbar(cx))
+                    .child(self.render_toolbar(window, cx))
                     .child(self.render_address_bar(cx))
                     .child(
                         v_flex()
@@ -13653,9 +13698,9 @@ mod launch_target_tests {
 #[cfg(test)]
 mod path_bar_tests {
     use super::{
-        ColumnDisplayRow, ColumnFilter, ColumnPane, column_chain, column_context_menu_target,
-        column_count_after_file_selection, common_column_prefix, loaded_column_index,
-        path_after_recycle, path_after_recycle_paths, path_after_rename,
+        ColumnDisplayRow, ColumnFilter, ColumnPane, click_activates_path_editor, column_chain,
+        column_context_menu_target, column_count_after_file_selection, common_column_prefix,
+        loaded_column_index, path_after_recycle, path_after_recycle_paths, path_after_rename,
     };
     use crate::windows_capability_ui::{ColumnGroupPreference as ColumnGroup, ColumnViewRule};
     use crate::windows_capability_ui::{EntryKind, FileEntry, SortKey, SortSpec};
@@ -13672,6 +13717,13 @@ mod path_bar_tests {
             false,
             ColumnViewRule::default(),
         )
+    }
+
+    #[test]
+    fn double_click_activates_path_editing() {
+        assert!(!click_activates_path_editor(1));
+        assert!(click_activates_path_editor(2));
+        assert!(!click_activates_path_editor(3));
     }
 
     fn entry(path: &str, kind: EntryKind) -> FileEntry {

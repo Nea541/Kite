@@ -1,11 +1,7 @@
-use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
-use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
 use kite_core::context_menu_model::{
     ContainerSnapshot, ContextCapabilities, ContextPlatform, ContextPolicy, ContextSnapshot,
@@ -50,17 +46,10 @@ impl ContextMenuPolicy {
     }
 
     pub(crate) const fn for_platform(platform: HostPlatform) -> Self {
-        match platform {
-            HostPlatform::Windows => Self {
-                platform,
-                compact: false,
-                hide_unavailable: false,
-            },
-            HostPlatform::MacOS | HostPlatform::Other => Self {
-                platform,
-                compact: true,
-                hide_unavailable: true,
-            },
+        Self {
+            platform,
+            compact: true,
+            hide_unavailable: true,
         }
     }
 
@@ -474,13 +463,11 @@ fn build_plan(target: &ContextMenuTarget, policy: ContextMenuPolicy) -> MenuPlan
     compose_menu_with_fallback(&target.context_snapshot(policy))
 }
 
-fn popup_icon(icon_key: &str) -> IconName {
-    match icon_key {
+fn popup_icon(icon_key: &str) -> Option<IconName> {
+    Some(match icon_key {
         "refresh" => IconName::RotateCw,
-        "open" => IconName::FolderOpen,
-        "open-with" => IconName::AppWindow,
-        "open-in" => IconName::AppWindow,
-        "compare-with" => IconName::AppWindow,
+        "open" | "reveal" => IconName::FolderOpen,
+        "open-with" | "open-in" | "compare-with" => IconName::AppWindow,
         "quick-look" => IconName::Eye,
         "copy" => IconName::Copy,
         "cut" => IconName::Scissors,
@@ -488,7 +475,7 @@ fn popup_icon(icon_key: &str) -> IconName {
         "copy-path" => IconName::Link,
         "paste" => IconName::ClipboardPaste,
         "new-folder" => IconName::FolderPlus,
-        "new-file" => IconName::FileText,
+        "new-file" => IconName::FilePlus,
         "favorite" => IconName::StarPlus,
         "rename" => IconName::Pencil,
         "trash" => IconName::Trash,
@@ -496,13 +483,83 @@ fn popup_icon(icon_key: &str) -> IconName {
         "agent" => IconName::Sparkles,
         "vcs" => IconName::GitBranch,
         "system" | "properties" => IconName::Info,
-        "reveal" => IconName::FolderOpen,
         "share" => IconName::Share2,
         "editor" => IconName::FileText,
         "mindmap" => IconName::Network,
-        "native" => IconName::Ellipsis,
-        _ => IconName::Ellipsis,
+        "file-actions" => IconName::FolderCog,
+        "settings" => IconName::Settings,
+        _ => return None,
+    })
+}
+
+fn gpui_action_visible(action: &ResolvedAction) -> bool {
+    action.enabled
+        && !matches!(
+            action.action_id.as_str(),
+            "system.native-menu" | "agent.configure"
+        )
+}
+
+fn gpui_submenu_is_flattened(submenu_id: &str) -> bool {
+    matches!(submenu_id, "file-actions" | "system")
+}
+
+fn gpui_submenu_has_visible_actions(submenu: &kite_core::context_menu_model::SubmenuPlan) -> bool {
+    submenu
+        .sections
+        .iter()
+        .flat_map(|section| &section.entries)
+        .any(gpui_action_visible)
+}
+
+#[derive(Clone, Debug)]
+enum GpuiMenuEntry {
+    Action(ResolvedAction),
+    Submenu(kite_core::context_menu_model::SubmenuPlan),
+}
+
+fn gpui_menu_groups(plan: &MenuPlan) -> Vec<Vec<GpuiMenuEntry>> {
+    let mut groups = Vec::new();
+    for group in &plan.groups {
+        let mut current = Vec::new();
+        for entry in &group.entries {
+            match entry {
+                MenuEntryPlan::Action(action) if gpui_action_visible(action) => {
+                    current.push(GpuiMenuEntry::Action(action.clone()));
+                }
+                MenuEntryPlan::Action(_) => {}
+                MenuEntryPlan::Submenu(entry_submenu) => {
+                    let Some(submenu) = plan.find_submenu(&entry_submenu.id) else {
+                        continue;
+                    };
+                    if gpui_submenu_is_flattened(&submenu.id) {
+                        let mut previous_root_group = None;
+                        for action in submenu
+                            .sections
+                            .iter()
+                            .flat_map(|section| &section.entries)
+                            .filter(|action| gpui_action_visible(action))
+                        {
+                            if previous_root_group
+                                .is_some_and(|root_group| root_group != action.root_group)
+                                && !current.is_empty()
+                            {
+                                groups.push(std::mem::take(&mut current));
+                            }
+                            previous_root_group = Some(action.root_group);
+                            current.push(GpuiMenuEntry::Action(action.clone()));
+                        }
+                    } else if gpui_submenu_has_visible_actions(submenu) {
+                        current.push(GpuiMenuEntry::Submenu(submenu.clone()));
+                    }
+                }
+            }
+        }
+        if !current.is_empty() {
+            groups.push(current);
+        }
     }
+    groups
 }
 
 fn append_action(
@@ -510,57 +567,18 @@ fn append_action(
     action: &ResolvedAction,
     target_kinds: &[String],
     target: &ContextMenuTarget,
-    action_context: &FocusHandle,
     _window: &mut Window,
     _cx: &mut App,
 ) -> PopupMenu {
     let Some(dispatched) = target.action(action, target_kinds) else {
         return menu;
     };
-    let item = if action.action_id == "system.native-menu" {
-        let hover_action = dispatched.clone();
-        let hover_context = action_context.clone();
-        let hover_triggered = Rc::new(Cell::new(false));
-        let label = action.label.clone();
-        let icon = popup_icon(&action.icon_key);
-        PopupMenuItem::element(move |_, cx| {
-            let hover_context = hover_context.clone();
-            let hover_action = hover_action.clone();
-            let hover_triggered = hover_triggered.clone();
-            h_flex()
-                .id("context-menu-show-more-hover")
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .on_hover(move |hovered, window, cx| {
-                    if !*hovered {
-                        hover_triggered.set(false);
-                        return;
-                    }
-                    if hover_triggered.replace(true) {
-                        return;
-                    }
-                    hover_context.focus(window, cx);
-                    window.dispatch_action(Box::new(hover_action.clone()), cx);
-                })
-                .child(label.clone())
-                .child(
-                    Icon::new(IconName::ChevronRight)
-                        .xsmall()
-                        .text_color(cx.theme().muted_foreground),
-                )
-        })
-        .icon(icon)
+    let mut item = PopupMenuItem::new(action.label.clone())
         .disabled(!action.enabled)
-        .action(Box::new(dispatched))
-    } else {
-        PopupMenuItem::new(action.label.clone())
-            .icon(popup_icon(&action.icon_key))
-            .disabled(!action.enabled)
-            .action(Box::new(dispatched))
-    };
+        .action(Box::new(dispatched));
+    if let Some(icon) = popup_icon(&action.icon_key) {
+        item = item.icon(icon);
+    }
     menu = menu.item(item);
     menu
 }
@@ -570,25 +588,26 @@ fn append_sections(
     sections: &[kite_core::context_menu_model::MenuSectionPlan],
     target_kinds: &[String],
     target: &ContextMenuTarget,
-    action_context: &FocusHandle,
     window: &mut Window,
     cx: &mut App,
 ) -> PopupMenu {
-    for (section_index, section) in sections.iter().enumerate() {
-        if section_index > 0 {
+    let mut wrote_section = false;
+    for section in sections {
+        let actions = section
+            .entries
+            .iter()
+            .filter(|action| gpui_action_visible(action))
+            .collect::<Vec<_>>();
+        if actions.is_empty() {
+            continue;
+        }
+        if wrote_section {
             menu = menu.separator();
         }
-        for action in &section.entries {
-            menu = append_action(
-                menu,
-                action,
-                target_kinds,
-                target,
-                action_context,
-                window,
-                cx,
-            );
+        for action in actions {
+            menu = append_action(menu, action, target_kinds, target, window, cx);
         }
+        wrote_section = true;
     }
     menu
 }
@@ -597,51 +616,38 @@ fn append_plan(
     mut menu: PopupMenu,
     plan: &MenuPlan,
     target: &ContextMenuTarget,
-    action_context: &FocusHandle,
     window: &mut Window,
     cx: &mut App,
 ) -> PopupMenu {
     let target_kinds = plan.target_kinds.clone();
-    for (group_index, group) in plan.groups.iter().enumerate() {
+    for (group_index, group) in gpui_menu_groups(plan).iter().enumerate() {
         if group_index > 0 {
             menu = menu.separator();
         }
-        for entry in &group.entries {
+        for entry in group {
             match entry {
-                MenuEntryPlan::Action(action) => {
-                    menu = append_action(
-                        menu,
-                        action,
-                        &target_kinds,
-                        target,
-                        action_context,
-                        window,
-                        cx,
-                    );
+                GpuiMenuEntry::Action(action) => {
+                    menu = append_action(menu, action, &target_kinds, target, window, cx);
                 }
-                MenuEntryPlan::Submenu(entry_submenu) => {
-                    let Some(submenu) = plan.find_submenu(&entry_submenu.id) else {
-                        continue;
-                    };
+                GpuiMenuEntry::Submenu(submenu) => {
                     let submenu_clone = submenu.clone();
                     let target = target.clone();
                     let target_kinds = target_kinds.clone();
-                    let action_context = action_context.clone();
                     let popup = PopupMenu::build(window, cx, move |menu, window, cx| {
                         append_sections(
                             menu,
                             &submenu_clone.sections,
                             &target_kinds,
                             &target,
-                            &action_context,
                             window,
                             cx,
                         )
                     });
-                    menu = menu.item(
-                        PopupMenuItem::submenu(submenu.label.clone(), popup)
-                            .icon(popup_icon(&submenu.icon_key)),
-                    );
+                    let mut item = PopupMenuItem::submenu(submenu.label.clone(), popup);
+                    if let Some(icon) = popup_icon(&submenu.icon_key) {
+                        item = item.icon(icon);
+                    }
+                    menu = menu.item(item);
                 }
             }
         }
@@ -697,16 +703,176 @@ pub(crate) fn launch_tool(
 pub(crate) fn render_context_menu(
     menu: PopupMenu,
     target: &ContextMenuTarget,
-    action_context: FocusHandle,
+    _action_context: FocusHandle,
     window: &mut Window,
     cx: &mut App,
 ) -> PopupMenu {
     let policy = ContextMenuPolicy::current();
     let plan = build_plan(target, policy);
-    let mut menu = menu.label(plan.title.clone());
-    if !plan.groups.is_empty() {
-        menu = menu.separator();
-        menu = append_plan(menu, &plan, target, &action_context, window, cx);
+    let mut menu = menu;
+    if !gpui_menu_groups(&plan).is_empty() {
+        menu = append_plan(menu, &plan, target, window, cx);
+    } else if let Some(native) = plan
+        .groups
+        .iter()
+        .flat_map(|group| &group.entries)
+        .find_map(|entry| match entry {
+            MenuEntryPlan::Action(action) if action.action_id == "system.native-menu" => {
+                Some(action)
+            }
+            _ => None,
+        })
+    {
+        let target_kinds = plan.target_kinds.clone();
+        menu = append_action(menu, native, &target_kinds, target, window, cx);
     }
     menu
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kite_core::context_menu_model::{
+        ActionEffect, ActionOwner, ActionPayload, ActionPlane, ActionRisk, ActionScope,
+        Confirmation, Feedback, MenuGroupPlan, MenuSection, MenuSectionPlan, RootGroup,
+        SubmenuPlan, TargetCardinality, TargetRule,
+    };
+
+    fn action(action_id: &str, root_group: RootGroup, order: u16) -> ResolvedAction {
+        ResolvedAction {
+            action_id: action_id.to_string(),
+            variant_key: None,
+            label: action_id.to_string(),
+            icon_key: "open".to_string(),
+            scope: ActionScope::Entity,
+            plane: ActionPlane::KiteSemantic,
+            owner: ActionOwner::Kite,
+            effect: ActionEffect::Read,
+            risk: ActionRisk::None,
+            target_rule: TargetRule {
+                kinds: Vec::new(),
+                cardinality: TargetCardinality::Any,
+                container_required: false,
+                container_fallback: false,
+            },
+            confirmation: Confirmation::None,
+            requires_confirmation: false,
+            feedback: Feedback::None,
+            root_group,
+            section: MenuSection::Primary,
+            order,
+            targets: Vec::new(),
+            enabled: true,
+            disabled_reason_code: None,
+            disabled_reason: None,
+            payload: ActionPayload::None,
+        }
+    }
+
+    fn submenu(id: &str, label: &str, actions: Vec<ResolvedAction>) -> SubmenuPlan {
+        SubmenuPlan {
+            id: id.to_string(),
+            label: label.to_string(),
+            icon_key: id.to_string(),
+            order: 0,
+            sections: vec![MenuSectionPlan {
+                id: "primary".to_string(),
+                entries: actions,
+            }],
+        }
+    }
+
+    fn group(id: &str, entries: Vec<MenuEntryPlan>) -> MenuGroupPlan {
+        MenuGroupPlan {
+            id: id.to_string(),
+            entries,
+        }
+    }
+
+    #[test]
+    fn gpui_menu_flattens_common_actions_and_drops_redundant_entries() {
+        let file_actions = submenu(
+            "file-actions",
+            "文件操作",
+            vec![
+                action("clipboard.paste", RootGroup::Transfer, 30),
+                action("file.new-folder", RootGroup::CreateAndOrganize, 50),
+            ],
+        );
+        let system = submenu(
+            "system",
+            "系统",
+            vec![
+                action("system.reveal", RootGroup::System, 0),
+                action("system.properties", RootGroup::System, 20),
+            ],
+        );
+        let plan = MenuPlan {
+            schema_version: 1,
+            snapshot_id: "test".to_string(),
+            title: "s2包体".to_string(),
+            target_kinds: vec!["directory".to_string()],
+            groups: vec![
+                group(
+                    "G00",
+                    vec![MenuEntryPlan::Action(action(
+                        "navigation.refresh",
+                        RootGroup::Refresh,
+                        0,
+                    ))],
+                ),
+                group(
+                    "G50",
+                    vec![MenuEntryPlan::Action(action(
+                        "agent.configure",
+                        RootGroup::AgentAndTools,
+                        90,
+                    ))],
+                ),
+                group("G20", vec![MenuEntryPlan::Submenu(file_actions.clone())]),
+                group("G70", vec![MenuEntryPlan::Submenu(system.clone())]),
+                group(
+                    "G99",
+                    vec![MenuEntryPlan::Action(action(
+                        "system.native-menu",
+                        RootGroup::Native,
+                        0,
+                    ))],
+                ),
+            ],
+            submenus: vec![file_actions, system],
+            diagnostics: Vec::new(),
+        };
+
+        let groups = gpui_menu_groups(&plan);
+        let ids = groups
+            .iter()
+            .flatten()
+            .map(|entry| match entry {
+                GpuiMenuEntry::Action(action) => action.action_id.as_str(),
+                GpuiMenuEntry::Submenu(submenu) => submenu.id.as_str(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            vec![
+                "navigation.refresh",
+                "clipboard.paste",
+                "file.new-folder",
+                "system.reveal",
+                "system.properties",
+            ]
+        );
+        assert!(groups.iter().flatten().all(|entry| {
+            !matches!(entry, GpuiMenuEntry::Submenu(submenu) if submenu.id == "file-actions" || submenu.id == "system")
+        }));
+    }
+
+    #[test]
+    fn gpui_menu_icons_cover_commands_and_omit_unknown_symbols() {
+        assert_eq!(popup_icon("file-actions"), Some(IconName::FolderCog));
+        assert_eq!(popup_icon("settings"), Some(IconName::Settings));
+        assert_eq!(popup_icon("new-file"), Some(IconName::FilePlus));
+        assert_eq!(popup_icon("native"), None);
+    }
 }
