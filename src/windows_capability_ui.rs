@@ -5,8 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -90,7 +90,9 @@ pub use kite_core::platform::{
     HostPlatform, default_root_path, host_platform, paths_equal, root_directory,
 };
 pub use kite_core::text_editor;
-pub use kite_core::ui_preferences::{AppearancePreference, ColumnGroupPreference, ColumnViewRule};
+pub use kite_core::ui_preferences::{
+    AppearancePreference, ColumnGroupPreference, ColumnViewRule, PaletteHistory,
+};
 pub use kite_core::update_notes;
 pub use kite_core::vcs_menu::{VcsMenuSnapshot, VcsMenuTool, VcsOperationControl};
 
@@ -2967,6 +2969,7 @@ pub struct UiPreferences {
     pub git_branch_favorites: BTreeMap<String, BTreeSet<String>>,
     pub git_protected_patterns: BTreeMap<String, BTreeSet<String>>,
     pub tool_policy: ToolPolicy,
+    pub palette_history: PaletteHistory,
     pub updates_auto_update: bool,
     pub updates_channel: String,
     pub updates_download_route: String,
@@ -2994,6 +2997,7 @@ impl Default for UiPreferences {
             git_branch_favorites: BTreeMap::new(),
             git_protected_patterns: BTreeMap::new(),
             tool_policy: ToolPolicy::default(),
+            palette_history: PaletteHistory::default(),
             updates_auto_update: true,
             updates_channel: "auto".to_string(),
             updates_download_route: String::new(),
@@ -3021,6 +3025,7 @@ impl UiPreferences {
             "git": { "auto_fetch": self.git_auto_fetch, "auto_fetch_minutes": self.git_auto_fetch_minutes, "branch_favorites": self.git_branch_favorites, "protected_patterns": self.git_protected_patterns },
             "tools": { "pinned": self.tool_policy.pinned_tool_ids, "hidden": self.tool_policy.hidden_tool_ids, "order": self.tool_policy.user_order, "recent": self.tool_policy.recent_tool_ids, "recent_applications": self.open_with_recent_application_ids },
             "updates": { "auto_update": self.updates_auto_update, "channel": self.updates_channel, "download_route": self.updates_download_route, "last_checked_at_unix_ms": self.updates_last_checked_at_unix_ms },
+            "palette": self.palette_history,
         })
     }
 }
@@ -3042,6 +3047,8 @@ struct SettingsWire {
     tools: ToolsWire,
     #[serde(default)]
     updates: UpdatesWire,
+    #[serde(default)]
+    palette: PaletteHistory,
 }
 #[derive(Default, Deserialize)]
 struct StartupWire {
@@ -3191,6 +3198,7 @@ fn preferences_from_value(data: &Value) -> Result<UiPreferences, String> {
             user_order: wire.tools.order,
             recent_tool_ids: wire.tools.recent,
         },
+        palette_history: wire.palette,
         updates_auto_update: wire.updates.auto_update,
         updates_channel: wire.updates.channel,
         updates_download_route: wire.updates.download_route,
@@ -3269,6 +3277,63 @@ where
     }
     Err("settings revision changed repeatedly; please retry".to_string())
 }
+
+static PALETTE_HISTORY_CACHE: OnceLock<Mutex<PaletteHistory>> = OnceLock::new();
+static PALETTE_HISTORY_DIRTY: AtomicBool = AtomicBool::new(false);
+
+fn palette_history_cache() -> &'static Mutex<PaletteHistory> {
+    PALETTE_HISTORY_CACHE.get_or_init(|| Mutex::new(load_ui_preferences().palette_history))
+}
+
+/// Returns the shared, in-memory palette history. Updates are cheap and are
+/// persisted when the palette closes or the window shuts down.
+pub fn palette_history_snapshot() -> PaletteHistory {
+    palette_history_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+pub fn record_palette_recent_path(path: &Path) {
+    let path = path.to_string_lossy();
+    palette_history_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .record_path(&path);
+    PALETTE_HISTORY_DIRTY.store(true, Ordering::Release);
+}
+
+pub fn record_palette_recent_command(command_id: &str) {
+    palette_history_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .record_command(command_id);
+    PALETTE_HISTORY_DIRTY.store(true, Ordering::Release);
+}
+
+pub fn record_palette_search_mapping(query: &str, path: &Path) {
+    let path = path.to_string_lossy();
+    palette_history_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .record_search_mapping(query, &path);
+    PALETTE_HISTORY_DIRTY.store(true, Ordering::Release);
+}
+
+pub fn flush_palette_history() -> Result<(), String> {
+    if !PALETTE_HISTORY_DIRTY.swap(false, Ordering::AcqRel) {
+        return Ok(());
+    }
+    let history = palette_history_snapshot();
+    let result = update_ui_preferences(move |preferences| {
+        preferences.palette_history = history.clone();
+    });
+    if result.is_err() {
+        PALETTE_HISTORY_DIRTY.store(true, Ordering::Release);
+    }
+    result
+}
+
 fn preference_path_key(path: &Path) -> String {
     let key = path.to_string_lossy().into_owned();
     if cfg!(windows) {
@@ -5917,6 +5982,8 @@ mod tests {
         assert_eq!(value["updates"]["auto_update"], true);
         assert_eq!(value["updates"]["channel"], "auto");
         assert_eq!(value["updates"]["download_route"], "");
+        assert!(value["palette"]["recent_paths"].is_array());
+        assert!(value["palette"]["search_mappings"].is_array());
     }
 
     #[test]

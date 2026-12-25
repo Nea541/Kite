@@ -12,6 +12,136 @@ use crate::tool_registry::ToolPolicy;
 const UI_PREFERENCES_SCHEMA_VERSION: u32 = 1;
 const MAX_UI_PREFERENCES_BYTES: u64 = 64 * 1024;
 const MAX_COLUMN_RULES: usize = 512;
+const MAX_PALETTE_RECENT_PATHS: usize = 32;
+const MAX_PALETTE_RECENT_COMMANDS: usize = 12;
+const MAX_PALETTE_SEARCH_MAPPINGS: usize = 32;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaletteSearchMapping {
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaletteHistory {
+    #[serde(default)]
+    pub recent_paths: Vec<String>,
+    #[serde(default)]
+    pub recent_commands: Vec<String>,
+    #[serde(default)]
+    pub search_mappings: Vec<PaletteSearchMapping>,
+}
+
+impl PaletteHistory {
+    /// Records a local file or directory, keeping the newest unique entries first.
+    pub fn record_path(&mut self, path: &str) {
+        let path = path.trim();
+        if path.is_empty() {
+            return;
+        }
+        let key = palette_path_key(path);
+        self.recent_paths
+            .retain(|item| palette_path_key(item) != key);
+        self.recent_paths.insert(0, path.to_string());
+        self.recent_paths.truncate(MAX_PALETTE_RECENT_PATHS);
+    }
+
+    /// Records a command-palette entry so the next palette opens put it first.
+    pub fn record_command(&mut self, command_id: &str) {
+        let command_id = command_id.trim();
+        if command_id.is_empty() {
+            return;
+        }
+        self.recent_commands
+            .retain(|item| !item.eq_ignore_ascii_case(command_id));
+        self.recent_commands.insert(0, command_id.to_string());
+        self.recent_commands.truncate(MAX_PALETTE_RECENT_COMMANDS);
+    }
+
+    /// Remembers the path chosen for a palette query. Repeating the same query surfaces
+    /// that mapping first, even when the path text itself does not contain the query.
+    pub fn record_search_mapping(&mut self, query: &str, path: &str) {
+        let query = query.trim();
+        let path = path.trim();
+        if query.is_empty() || path.is_empty() || query.starts_with('>') {
+            return;
+        }
+        let query_key = query.to_lowercase();
+        self.search_mappings
+            .retain(|mapping| mapping.query.to_lowercase() != query_key);
+        self.search_mappings.insert(
+            0,
+            PaletteSearchMapping {
+                query: query.to_string(),
+                path: path.to_string(),
+            },
+        );
+        self.search_mappings.truncate(MAX_PALETTE_SEARCH_MAPPINGS);
+    }
+
+    pub fn normalize(&mut self) {
+        dedupe_palette_paths(&mut self.recent_paths, MAX_PALETTE_RECENT_PATHS);
+        dedupe_palette_values(&mut self.recent_commands, MAX_PALETTE_RECENT_COMMANDS);
+
+        let mut normalized = Vec::new();
+        for mapping in &self.search_mappings {
+            let query = mapping.query.trim();
+            let path = mapping.path.trim();
+            if query.is_empty()
+                || path.is_empty()
+                || query.starts_with('>')
+                || normalized.iter().any(|existing: &PaletteSearchMapping| {
+                    existing.query.to_lowercase() == query.to_lowercase()
+                })
+            {
+                continue;
+            }
+            normalized.push(PaletteSearchMapping {
+                query: query.to_string(),
+                path: path.to_string(),
+            });
+            if normalized.len() == MAX_PALETTE_SEARCH_MAPPINGS {
+                break;
+            }
+        }
+        self.search_mappings = normalized;
+    }
+}
+
+fn palette_path_key(path: &str) -> String {
+    let path = path.trim();
+    if cfg!(windows) {
+        path.to_lowercase()
+    } else {
+        path.to_string()
+    }
+}
+
+fn dedupe_palette_paths(values: &mut Vec<String>, limit: usize) {
+    let mut seen = BTreeSet::new();
+    values.retain(|value| {
+        let trimmed = value.trim();
+        !trimmed.is_empty() && seen.insert(palette_path_key(trimmed))
+    });
+    for value in values.iter_mut() {
+        *value = value.trim().to_string();
+    }
+    values.truncate(limit);
+}
+
+fn dedupe_palette_values(values: &mut Vec<String>, limit: usize) {
+    let mut seen = BTreeSet::new();
+    values.retain(|value| {
+        let trimmed = value.trim().to_lowercase();
+        !trimmed.is_empty() && seen.insert(trimmed)
+    });
+    for value in values.iter_mut() {
+        *value = value.trim().to_string();
+    }
+    values.truncate(limit);
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitRepositoryPreferences {
@@ -45,6 +175,7 @@ pub struct UiPreferences {
     pub git_branch_favorites: BTreeMap<String, BTreeSet<String>>,
     pub git_protected_patterns: BTreeMap<String, BTreeSet<String>>,
     pub tool_policy: ToolPolicy,
+    pub palette_history: PaletteHistory,
 }
 
 impl Default for UiPreferences {
@@ -66,6 +197,7 @@ impl Default for UiPreferences {
             git_branch_favorites: BTreeMap::new(),
             git_protected_patterns: BTreeMap::new(),
             tool_policy: ToolPolicy::default(),
+            palette_history: PaletteHistory::default(),
         }
     }
 }
@@ -138,6 +270,8 @@ struct UiPreferencesFile {
     git_protected_patterns: BTreeMap<String, BTreeSet<String>>,
     #[serde(default)]
     tool_policy: ToolPolicy,
+    #[serde(default)]
+    palette_history: PaletteHistory,
 }
 
 pub fn load_ui_preferences() -> UiPreferences {
@@ -320,6 +454,7 @@ fn load_ui_preferences_at(path: &Path) -> Option<UiPreferences> {
         git_branch_favorites: file.git_branch_favorites,
         git_protected_patterns: file.git_protected_patterns,
         tool_policy: file.tool_policy,
+        palette_history: file.palette_history,
     })
 }
 
@@ -341,8 +476,10 @@ fn save_ui_preferences_at(path: &Path, preferences: UiPreferences) -> Result<(),
         git_branch_favorites,
         git_protected_patterns,
         tool_policy,
+        mut palette_history,
     } = preferences;
     prune_column_rules(&mut column_rules);
+    palette_history.normalize();
     let file = UiPreferencesFile {
         schema_version: UI_PREFERENCES_SCHEMA_VERSION,
         restore_session,
@@ -361,6 +498,7 @@ fn save_ui_preferences_at(path: &Path, preferences: UiPreferences) -> Result<(),
         git_branch_favorites,
         git_protected_patterns,
         tool_policy,
+        palette_history,
     };
     let bytes =
         serde_json::to_vec_pretty(&file).map_err(|error| format!("无法序列化界面配置：{error}"))?;
@@ -582,6 +720,49 @@ mod tests {
                 .sort,
             sort
         );
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn palette_history_records_recent_paths_commands_and_search_mappings() {
+        let mut history = PaletteHistory::default();
+        history.record_path("/repo");
+        history.record_path("/repo/docs");
+        history.record_path("/repo");
+        assert_eq!(history.recent_paths, ["/repo", "/repo/docs"]);
+
+        history.record_command("show_files");
+        history.record_command("toggle_vertical_split");
+        history.record_command("show_files");
+        assert_eq!(
+            history.recent_commands,
+            ["show_files", "toggle_vertical_split"]
+        );
+
+        history.record_search_mapping("docs", "/repo/docs");
+        history.record_search_mapping("notes", "/repo/docs");
+        history.record_search_mapping("docs", "/repo/other");
+        assert_eq!(history.search_mappings.len(), 2);
+        assert_eq!(history.search_mappings[0].query, "docs");
+        assert_eq!(history.search_mappings[0].path, "/repo/other");
+        assert_eq!(history.search_mappings[1].query, "notes");
+    }
+
+    #[test]
+    fn palette_history_round_trips_with_ui_preferences() {
+        let path = test_path();
+        let mut preferences = UiPreferences::default();
+        preferences.palette_history.record_path("/repo/docs");
+        preferences
+            .palette_history
+            .record_search_mapping("docs", "/repo/docs");
+        preferences
+            .palette_history
+            .record_command("toggle_vertical_split");
+
+        save_ui_preferences_at(&path, preferences.clone()).expect("save preferences");
+        assert_eq!(load_ui_preferences_at(&path), Some(preferences));
 
         let _ = fs::remove_file(path);
     }

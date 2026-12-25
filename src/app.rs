@@ -76,6 +76,8 @@ const STORAGE_SIDEBAR_ROW_HEIGHT: f32 = 52.;
 const COLUMN_WIDTH: f32 = 274.;
 const COLUMN_STRIP_GAP: f32 = crate::gpui_theme::CONTENT_GAP;
 const COLUMN_STRIP_PADDING: f32 = 0.;
+const WORKSPACE_PADDING: f32 = 6.;
+const SPLIT_PANE_RADIUS: f32 = 14.;
 const COLUMN_HEADER_HEIGHT: f32 = 39.;
 const COLUMN_SEARCH_HEIGHT: f32 = 40.;
 const INSPECTOR_WIDTH: f32 = 360.;
@@ -95,6 +97,15 @@ const DETAILED_KIND_WIDTH: f32 = 70.;
 const DETAILED_SIZE_WIDTH: f32 = 64.;
 const COLUMN_SEARCH_DEBOUNCE: Duration = Duration::from_millis(180);
 const COLUMN_AUTO_REFRESH_DEBOUNCE: Duration = Duration::from_millis(180);
+
+struct WorkspaceRootFrame {
+    root_id: &'static str,
+    focus_handle: FocusHandle,
+    backdrop: bool,
+    sidebar: Option<AnyElement>,
+    content: AnyElement,
+    include_dialogs: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum VcsTool {
@@ -471,6 +482,7 @@ pub(crate) enum TabRequest {
     Close,
     Next,
     Previous,
+    ToggleVerticalSplit,
     OpenDocument(PathBuf),
 }
 
@@ -1179,7 +1191,7 @@ pub(crate) struct AppLaunchTarget {
 }
 
 impl AppLaunchTarget {
-    fn from_existing_path(path: PathBuf) -> Option<Self> {
+    pub(crate) fn from_existing_path(path: PathBuf) -> Option<Self> {
         let path = absolute_path(path);
         let metadata = std::fs::metadata(&path).ok()?;
         if metadata.is_dir() {
@@ -1223,6 +1235,7 @@ pub struct KiteApp {
     column_search_input: Entity<InputState>,
     table: Entity<TableState<FileTableDelegate>>,
     focus_handle: FocusHandle,
+    split_focus_handle: FocusHandle,
     active_search: Option<SearchState>,
     search_truncated: bool,
     loading: bool,
@@ -1252,6 +1265,7 @@ pub struct KiteApp {
     show_sidebar: bool,
     appearance_preference: AppearancePreference,
     embedded_in_window_shell: bool,
+    split_active: bool,
     address_editing: bool,
     search_visible: bool,
     show_preview: bool,
@@ -1326,8 +1340,8 @@ impl KiteApp {
         Self::new_at_with_state(home, None, ViewMode::Columns, true, clipboard, window, cx)
     }
 
-    pub(crate) fn new_deferred_at(
-        home: PathBuf,
+    pub(crate) fn new_deferred_launch_target(
+        target: AppLaunchTarget,
         clipboard: SharedClipboard,
         preferences: UiPreferences,
         agent_profiles: AgentProfileSnapshot,
@@ -1336,8 +1350,8 @@ impl KiteApp {
     ) -> Self {
         Self::new_at_with_state_and_startup(
             KiteAppInit {
-                home,
-                initial_file: None,
+                home: target.directory,
+                initial_file: target.file,
                 view_mode: ViewMode::Columns,
                 show_path_bar: true,
                 clipboard,
@@ -1717,6 +1731,7 @@ impl KiteApp {
             column_search_input,
             table,
             focus_handle: cx.focus_handle(),
+            split_focus_handle: cx.focus_handle(),
             active_search: None,
             search_truncated: false,
             loading: false,
@@ -1746,6 +1761,7 @@ impl KiteApp {
             show_sidebar: ui_preferences.sidebar_visible,
             appearance_preference: ui_preferences.appearance,
             embedded_in_window_shell: false,
+            split_active: false,
             address_editing: false,
             search_visible: false,
             show_preview: ui_preferences.preview_visible,
@@ -1837,6 +1853,42 @@ impl KiteApp {
 
     pub(crate) fn current_dir(&self) -> &Path {
         &self.current_dir
+    }
+
+    pub(crate) fn set_split_active(&mut self, active: bool) {
+        self.split_active = active;
+    }
+
+    pub(crate) fn split_focus_handle(&self) -> FocusHandle {
+        self.split_focus_handle.clone()
+    }
+
+    pub(crate) fn activation_focus_handle(&self) -> FocusHandle {
+        if self.split_active {
+            self.split_focus_handle.clone()
+        } else {
+            self.focus_handle.clone()
+        }
+    }
+
+    pub(crate) fn contains_split_focus(&self, window: &Window, cx: &App) -> bool {
+        self.split_focus_handle.contains_focused(window, cx)
+    }
+
+    pub(crate) fn navigate_to_launch_target(
+        &mut self,
+        target: AppLaunchTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_load_with_file_selection(
+            target.directory,
+            NavigationIntent::Push,
+            target.file,
+            true,
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn toggle_preview(&mut self, cx: &mut Context<Self>) {
@@ -2288,6 +2340,7 @@ impl KiteApp {
             KeyBinding::new("secondary-shift-1", ShowListView, Some("Kite")),
             KeyBinding::new("secondary-shift-2", ShowColumnsView, Some("Kite")),
             KeyBinding::new("secondary-t", NewTab, Some("Kite")),
+            KeyBinding::new("secondary-\\", ToggleVerticalSplit, Some("Kite")),
             KeyBinding::new("secondary-w", CloseTab, Some("Kite")),
             KeyBinding::new("secondary-tab", NextTab, Some("Kite")),
             KeyBinding::new("secondary-shift-tab", PreviousTab, Some("Kite")),
@@ -2488,6 +2541,7 @@ impl KiteApp {
         cx.set_menus([
             Menu::new("文件").items([
                 MenuItem::action("新建页签", NewTab),
+                MenuItem::action("上下分栏", ToggleVerticalSplit),
                 MenuItem::action("关闭页签", CloseTab),
                 MenuItem::action("另存为…", SaveEditorAs),
                 MenuItem::separator(),
@@ -2518,6 +2572,7 @@ impl KiteApp {
                 MenuItem::separator(),
                 MenuItem::action("列表视图", ShowListView),
                 MenuItem::action("分栏视图", ShowColumnsView),
+                MenuItem::action("上下分栏", ToggleVerticalSplit),
                 MenuItem::separator(),
                 MenuItem::action("显示或隐藏路径栏", TogglePathBar),
             ]),
@@ -2621,6 +2676,7 @@ impl KiteApp {
                         let loaded_path = snapshot.path.clone();
                         this.apply_history(loaded_path.clone(), intent);
                         this.current_dir = loaded_path.clone();
+                        ui_preferences::record_palette_recent_path(&loaded_path);
                         this.sync_agent_workspace_folder(cx);
                         this.skipped = skipped;
                         this.error = None;
@@ -2989,6 +3045,12 @@ impl KiteApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.split_active
+            && self.embedded_in_window_shell
+            && !self.split_focus_handle.contains_focused(window, cx)
+        {
+            return;
+        }
         if self.view_mode != ViewMode::Columns
             || self.active_search.is_some()
             || self.column_search_path.is_some()
@@ -4222,6 +4284,7 @@ impl KiteApp {
             self.navigate_to(path, NavigationIntent::Push, window, cx);
             return;
         }
+        ui_preferences::record_palette_recent_path(&path);
         self.error = None;
         self.notice = None;
         self.request_tab(TabRequest::OpenDocument(path), cx);
@@ -6616,6 +6679,7 @@ impl KiteApp {
         let git_available = self.current_git_available(cx);
         let loading = self.loading;
         let preview_visible = self.show_preview;
+        let split_active = self.split_active;
         let search_focused = self
             .search_input
             .read(cx)
@@ -6817,7 +6881,36 @@ impl KiteApp {
                     .on_click(
                         cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_preview(cx)),
                     ),
-            );
+            )
+            .when(self.embedded_in_window_shell, |this| {
+                this.child(
+                    Button::new("toggle-vertical-split")
+                        .ghost()
+                        .compact()
+                        .icon(if split_active {
+                            IconName::PanelBottomClose
+                        } else {
+                            IconName::PanelBottomOpen
+                        })
+                        .tooltip(if split_active {
+                            "关闭上下分栏"
+                        } else {
+                            "上下分栏"
+                        })
+                        .accessibility_label(if split_active {
+                            "关闭上下分栏"
+                        } else {
+                            "上下分栏"
+                        })
+                        .selected(split_active)
+                        .when(split_active, move |this| {
+                            this.bg(selected_surface).text_color(selected_foreground)
+                        })
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            this.request_tab(TabRequest::ToggleVerticalSplit, cx);
+                        })),
+                )
+            });
 
         let more_menu = Button::new("toolbar-more")
             .ghost()
@@ -12990,35 +13083,7 @@ impl KiteApp {
             .max_by_key(|(path, _)| path.as_os_str().len())
             .map(|(_, free)| free);
         let git_available = self.current_git_available(cx);
-        if self.pending_git_refresh {
-            self.pending_git_refresh = false;
-            let app = cx.entity();
-            window.defer(cx, move |window, cx| {
-                app.update(cx, |this, cx| this.refresh(window, cx));
-            });
-        }
-        if let Some(path) = self.pending_git_open.take() {
-            let app = cx.entity();
-            window.defer(cx, move |window, cx| {
-                app.update(cx, |this, cx| {
-                    this.navigate_to(path.clone(), NavigationIntent::Push, window, cx)
-                });
-            });
-        }
-        if self.column_scroll_pending {
-            self.column_scroll_pending = false;
-            let handle = self.column_scroll.clone();
-            window.defer(cx, move |_, _| {
-                handle.set_offset(point(-handle.max_offset().x, handle.offset().y));
-            });
-        }
-        if self.show_path_bar && !self.address_editing && self.path_bar_scroll_pending {
-            self.path_bar_scroll_pending = false;
-            let handle = self.path_bar_scroll.clone();
-            window.defer(cx, move |_, _| {
-                handle.set_offset(point(-handle.max_offset().x, handle.offset().y));
-            });
-        }
+        self.prepare_workspace_render(window, cx);
 
         let footer_left = if let Some(error) = error.clone() {
             error
@@ -13062,41 +13127,217 @@ impl KiteApp {
             SharedString::from("")
         };
 
-        let search_banner = active_search.as_ref().map(|search| {
-            h_flex()
-                .h(px(34.))
-                .px_3()
-                .gap_2()
-                .items_center()
-                .bg(cx.theme().accent.opacity(0.35))
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(Icon::new(IconName::Search).size_3p5())
-                .child(format!(
-                    "在 {} 中搜索“{}”",
-                    search.root.display(),
-                    search.query
-                ))
-                .child(
-                    Button::new("clear-search-banner")
-                        .ghost()
-                        .compact()
-                        .icon(IconName::X)
-                        .tooltip("清除搜索 (Esc)")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.clear_search_or_modal(window, cx)
-                        })),
-                )
-                .into_any_element()
-        });
-        let git_operation_banner = self.render_git_operation_banner(cx);
-        let clone_cleanup_banner = self.render_clone_cleanup_banner(cx);
-        let git_recovery_banner = self.render_git_recovery_banner(cx);
+        let workspace_banners = self.render_workspace_banners(cx);
 
         let show_sidebar = self.show_sidebar;
         let sidebar = (include_sidebar && show_sidebar).then(|| self.render_sidebar(cx));
+        let content_view = self.render_workspace_content(window, cx, column_mode);
+        let workspace_content = {
+            v_flex()
+                .flex_1()
+                .h_full()
+                .min_w_0()
+                .min_h_0()
+                .child(self.render_toolbar(window, cx))
+                .child(self.render_address_bar(cx))
+                .child(
+                    v_flex()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(if loading {
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(2.))
+                                .bg(cx.theme().primary)
+                                .into_any_element()
+                        } else {
+                            div().into_any_element()
+                        })
+                        .children(workspace_banners)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .p(px(WORKSPACE_PADDING))
+                                .child(content_view),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .h(px(STATUS_BAR_HEIGHT))
+                        .w_full()
+                        .flex_shrink_0()
+                        .px(px(8.))
+                        .gap_2()
+                        .items_center()
+                        .justify_between()
+                        .border_t_1()
+                        .border_color(crate::gpui_theme::hairline(cx))
+                        .bg(crate::gpui_theme::chrome_surface(cx))
+                        .text_size(px(10.5))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(
+                            h_flex()
+                                .gap_1p5()
+                                .items_center()
+                                .when(error.is_some(), |this| this.text_color(cx.theme().danger))
+                                .child(div().size(px(6.)).rounded_full().bg(if error.is_some() {
+                                    cx.theme().danger
+                                } else {
+                                    rgba(0x34C759).into()
+                                }))
+                                .child(footer_left),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .when_some(update_download_fraction, |this, fraction| {
+                                    this.child(
+                                        div()
+                                            .w(px(64.))
+                                            .h(px(3.))
+                                            .rounded_full()
+                                            .overflow_hidden()
+                                            .bg(cx.theme().border)
+                                            .child(
+                                                div()
+                                                    .h_full()
+                                                    .w(px((64. * fraction).max(2.)))
+                                                    .rounded_full()
+                                                    .bg(cx.theme().primary),
+                                            ),
+                                    )
+                                })
+                                .child(div().max_w(px(500.)).truncate().child(footer_right))
+                                .when(git_available, |this| {
+                                    this.child(
+                                        Button::new("status-git")
+                                            .ghost()
+                                            .compact()
+                                            .icon(IconName::GitBranch)
+                                            .label("Git")
+                                            .tooltip("打开 Git 客户端")
+                                            .h(px(20.))
+                                            .text_size(px(10.5))
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, window, cx| {
+                                                    this.open_git_client_for_current(
+                                                        &OpenGitClient,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                },
+                                            )),
+                                    )
+                                }),
+                        ),
+                )
+        }
+        .into_any_element();
+        self.render_workspace_root(
+            WorkspaceRootFrame {
+                root_id: "kite-root",
+                focus_handle: self.focus_handle.clone(),
+                backdrop: include_sidebar,
+                sidebar,
+                content: workspace_content,
+                include_dialogs: true,
+            },
+            window,
+            cx,
+        )
+    }
+
+    fn prepare_workspace_render(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_git_refresh {
+            self.pending_git_refresh = false;
+            let app = cx.entity();
+            window.defer(cx, move |window, cx| {
+                app.update(cx, |this, cx| this.refresh(window, cx));
+            });
+        }
+        if let Some(path) = self.pending_git_open.take() {
+            let app = cx.entity();
+            window.defer(cx, move |window, cx| {
+                app.update(cx, |this, cx| {
+                    this.navigate_to(path.clone(), NavigationIntent::Push, window, cx)
+                });
+            });
+        }
+        if self.column_scroll_pending {
+            self.column_scroll_pending = false;
+            let handle = self.column_scroll.clone();
+            window.defer(cx, move |_, _| {
+                handle.set_offset(point(-handle.max_offset().x, handle.offset().y));
+            });
+        }
+        if self.show_path_bar && !self.address_editing && self.path_bar_scroll_pending {
+            self.path_bar_scroll_pending = false;
+            let handle = self.path_bar_scroll.clone();
+            window.defer(cx, move |_, _| {
+                handle.set_offset(point(-handle.max_offset().x, handle.offset().y));
+            });
+        }
+    }
+
+    fn render_workspace_banners(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut banners = Vec::new();
+        if let Some(search) = self.active_search.clone() {
+            banners.push(
+                h_flex()
+                    .h(px(34.))
+                    .px_3()
+                    .gap_2()
+                    .items_center()
+                    .bg(cx.theme().accent.opacity(0.35))
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Icon::new(IconName::Search).size_3p5())
+                    .child(format!(
+                        "在 {} 中搜索“{}”",
+                        search.root.display(),
+                        search.query
+                    ))
+                    .child(
+                        Button::new("clear-search-banner")
+                            .ghost()
+                            .compact()
+                            .icon(IconName::X)
+                            .tooltip("清除搜索 (Esc)")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.clear_search_or_modal(window, cx)
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some(banner) = self.render_git_operation_banner(cx) {
+            banners.push(banner);
+        }
+        if let Some(banner) = self.render_clone_cleanup_banner(cx) {
+            banners.push(banner);
+        }
+        if let Some(banner) = self.render_git_recovery_banner(cx) {
+            banners.push(banner);
+        }
+        banners
+    }
+
+    fn render_workspace_content(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        column_mode: bool,
+    ) -> AnyElement {
         let main_view = if column_mode {
             self.render_columns(window, cx)
         } else {
@@ -13127,9 +13368,10 @@ impl KiteApp {
                 )
                 .into_any_element()
         };
-        let overlay_right_pane = window.viewport_size().width < px(RIGHT_PANE_OVERLAY_BREAKPOINT);
+        let overlay_right_pane = window.viewport_size().width < px(RIGHT_PANE_OVERLAY_BREAKPOINT)
+            || (self.split_active && window.viewport_size().width < px(1680.));
         let right_pane_width = INSPECTOR_WIDTH;
-        let content_view = if self.show_preview {
+        if self.show_preview {
             let right_pane = self.render_right_pane(cx);
             if overlay_right_pane {
                 div()
@@ -13156,16 +13398,193 @@ impl KiteApp {
             }
         } else {
             div().size_full().child(main_view).into_any_element()
+        }
+    }
+
+    fn render_split_pane_body(
+        &mut self,
+        root_id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.prepare_workspace_render(window, cx);
+        let loading = self.loading;
+        let column_mode = self.view_mode == ViewMode::Columns && self.active_search.is_none();
+        let banners = self.render_workspace_banners(cx);
+        let content_view = self.render_workspace_content(window, cx, column_mode);
+        let pane_content = v_flex()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .min_h_0()
+            .child(self.render_address_bar(cx))
+            .child(
+                v_flex()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(if loading {
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(2.))
+                            .bg(cx.theme().primary)
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    })
+                    .children(banners)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .p(px(crate::gpui_theme::CONTENT_GAP))
+                            .child(content_view),
+                    ),
+            )
+            .into_any_element();
+        self.render_workspace_root(
+            WorkspaceRootFrame {
+                root_id,
+                focus_handle: self.split_focus_handle.clone(),
+                backdrop: false,
+                sidebar: None,
+                content: pane_content,
+                include_dialogs: true,
+            },
+            window,
+            cx,
+        )
+    }
+
+    /// Renders the top/bottom split with one shared toolbar owned by the focused
+    /// pane. Each pane keeps its own path bar, directory columns, inspector, and
+    /// keyboard action context.
+    pub(crate) fn render_split_workspace(
+        &mut self,
+        peer: Entity<KiteApp>,
+        self_is_top: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let self_focus_handle = self.split_focus_handle.clone();
+        let peer_focus_handle = peer.read(cx).split_focus_handle();
+        let (top_focus_handle, bottom_focus_handle) = if self_is_top {
+            (self_focus_handle, peer_focus_handle)
+        } else {
+            (peer_focus_handle, self_focus_handle)
         };
+        let top_id = "kite-split-pane-top";
+        let bottom_id = "kite-split-pane-bottom";
+        let self_id = if self_is_top { top_id } else { bottom_id };
+        let peer_id = if self_is_top { bottom_id } else { top_id };
+        let self_body = self.render_split_pane_body(self_id, window, cx);
+        let peer_body = peer.update(cx, |peer, cx| {
+            peer.render_split_pane_body(peer_id, window, cx)
+        });
+        let (top, bottom) = if self_is_top {
+            (self_body, peer_body)
+        } else {
+            (peer_body, self_body)
+        };
+        let active_border = cx.theme().primary.opacity(0.7);
+        let inactive_border = crate::gpui_theme::glass_border(cx);
+        let top_border = if self_is_top {
+            active_border
+        } else {
+            inactive_border
+        };
+        let bottom_border = if self_is_top {
+            inactive_border
+        } else {
+            active_border
+        };
+        let pane_radius = px(SPLIT_PANE_RADIUS);
+        let divider_gap = px(crate::gpui_theme::CONTENT_GAP);
+        let split = v_flex()
+            .id("kite-vertical-split")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .gap(divider_gap)
+            .p(px(WORKSPACE_PADDING))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .rounded(pane_radius)
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(top_border)
+                    .capture_any_mouse_down(move |_, window, cx| {
+                        top_focus_handle.focus(window, cx);
+                    })
+                    .child(top),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .rounded(pane_radius)
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(bottom_border)
+                    .capture_any_mouse_down(move |_, window, cx| {
+                        bottom_focus_handle.focus(window, cx);
+                    })
+                    .child(bottom),
+            );
+        let workspace_content = v_flex()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .min_h_0()
+            .child(self.render_toolbar(window, cx))
+            .child(split)
+            .into_any_element();
+        self.render_workspace_root(
+            WorkspaceRootFrame {
+                root_id: "kite-split-host",
+                focus_handle: self.focus_handle.clone(),
+                backdrop: false,
+                sidebar: None,
+                content: workspace_content,
+                include_dialogs: false,
+            },
+            window,
+            cx,
+        )
+    }
+
+    fn render_workspace_root(
+        &mut self,
+        frame: WorkspaceRootFrame,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let WorkspaceRootFrame {
+            root_id,
+            focus_handle,
+            backdrop,
+            sidebar,
+            content,
+            include_dialogs,
+        } = frame;
         h_flex()
-            .id("kite-root")
+            .id(root_id)
             .key_context("Kite")
-            .track_focus(&self.focus_handle)
+            .track_focus(&focus_handle)
             .capture_key_down(cx.listener(Self::handle_global_key))
             .relative()
             .size_full()
             .items_stretch()
-            .when(include_sidebar, |this| {
+            .when(backdrop, |this| {
                 this.bg(crate::gpui_theme::window_backdrop(cx))
             })
             .text_color(cx.theme().foreground)
@@ -13251,6 +13670,9 @@ impl KiteApp {
                 this.clear_search_or_modal(window, cx)
             }))
             .on_action(cx.listener(|this, _: &NewTab, _, cx| this.request_tab(TabRequest::New, cx)))
+            .on_action(cx.listener(|this, _: &ToggleVerticalSplit, _, cx| {
+                this.request_tab(TabRequest::ToggleVerticalSplit, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &CloseTab, _, cx| this.request_tab(TabRequest::Close, cx)),
             )
@@ -13305,123 +13727,11 @@ impl KiteApp {
                 cx.stop_active_drag(window);
             })
             .when_some(sidebar, |this, sidebar| this.child(sidebar))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .h_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(self.render_toolbar(window, cx))
-                    .child(self.render_address_bar(cx))
-                    .child(
-                        v_flex()
-                            .relative()
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .child(if loading {
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .right_0()
-                                    .h(px(2.))
-                                    .bg(cx.theme().primary)
-                                    .into_any_element()
-                            } else {
-                                div().into_any_element()
-                            })
-                            .when_some(search_banner, |this, banner| this.child(banner))
-                            .when_some(git_operation_banner, |this, banner| this.child(banner))
-                            .when_some(clone_cleanup_banner, |this, banner| this.child(banner))
-                            .when_some(git_recovery_banner, |this, banner| this.child(banner))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .w_full()
-                                    .p(px(12.))
-                                    .child(content_view),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .h(px(STATUS_BAR_HEIGHT))
-                            .w_full()
-                            .flex_shrink_0()
-                            .px(px(12.))
-                            .gap_2()
-                            .items_center()
-                            .justify_between()
-                            .border_t_1()
-                            .border_color(crate::gpui_theme::hairline(cx))
-                            .bg(crate::gpui_theme::chrome_surface(cx))
-                            .text_size(px(10.5))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(
-                                h_flex()
-                                    .gap_1p5()
-                                    .items_center()
-                                    .when(error.is_some(), |this| {
-                                        this.text_color(cx.theme().danger)
-                                    })
-                                    .child(div().size(px(6.)).rounded_full().bg(
-                                        if error.is_some() {
-                                            cx.theme().danger
-                                        } else {
-                                            rgba(0x34C759).into()
-                                        },
-                                    ))
-                                    .child(footer_left),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .when_some(update_download_fraction, |this, fraction| {
-                                        this.child(
-                                            div()
-                                                .w(px(64.))
-                                                .h(px(3.))
-                                                .rounded_full()
-                                                .overflow_hidden()
-                                                .bg(cx.theme().border)
-                                                .child(
-                                                    div()
-                                                        .h_full()
-                                                        .w(px((64. * fraction).max(2.)))
-                                                        .rounded_full()
-                                                        .bg(cx.theme().primary),
-                                                ),
-                                        )
-                                    })
-                                    .child(div().max_w(px(500.)).truncate().child(footer_right))
-                                    .when(git_available, |this| {
-                                        this.child(
-                                            Button::new("status-git")
-                                                .ghost()
-                                                .compact()
-                                                .icon(IconName::GitBranch)
-                                                .label("Git")
-                                                .tooltip("打开 Git 客户端")
-                                                .h(px(20.))
-                                                .text_size(px(10.5))
-                                                .on_click(cx.listener(
-                                                    |this, _: &ClickEvent, window, cx| {
-                                                        this.open_git_client_for_current(
-                                                            &OpenGitClient,
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    },
-                                                )),
-                                        )
-                                    }),
-                            ),
-                    ),
-            )
-            .child(self.render_git_dialog(cx))
-            .child(self.render_modal(cx))
+            .child(content)
+            .when(include_dialogs, |this| {
+                this.child(self.render_git_dialog(cx))
+                    .child(self.render_modal(cx))
+            })
             .into_any_element()
     }
 }

@@ -10,8 +10,8 @@ use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::*;
 
 pub(crate) const SIDEBAR_WIDTH: f32 = 218.;
-pub(crate) const CONTENT_GAP: f32 = 10.;
-pub(crate) const PANEL_RADIUS: f32 = 18.;
+pub(crate) const CONTENT_GAP: f32 = 5.;
+pub(crate) const PANEL_RADIUS: f32 = 14.;
 pub(crate) const WINDOW_TOP_BAR_HEIGHT: f32 = 36.;
 pub(crate) const TOOLBAR_HEIGHT: f32 = 40.;
 pub(crate) const TOOLBAR_CONTROL_HEIGHT: f32 = 34.;

@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use crate::core_api::{CoreError, CoreErrorKind};
 use crate::session::{self, GitClientWindowSessionDto, SessionStateDto, SessionTabDto};
 use crate::tool_registry::ToolPolicy;
-use crate::ui_preferences::{AppearancePreference, ColumnViewRule, UiPreferences};
+use crate::ui_preferences::{AppearancePreference, ColumnViewRule, PaletteHistory, UiPreferences};
 use crate::workbench::{WORKBENCH_TAB_FILES, WorkbenchTab, WorkbenchTabKind};
 
 const SETTINGS_SCHEMA_VERSION: u32 = 1;
@@ -382,6 +382,7 @@ pub struct SettingsDocument {
     pub git: SettingsGit,
     pub tools: SettingsTools,
     pub updates: SettingsUpdates,
+    pub palette: PaletteHistory,
 }
 
 impl Default for SettingsDocument {
@@ -397,6 +398,7 @@ impl Default for SettingsDocument {
             git: SettingsGit::default(),
             tools: SettingsTools::default(),
             updates: SettingsUpdates::default(),
+            palette: PaletteHistory::default(),
         }
     }
 }
@@ -577,6 +579,7 @@ fn parse_settings_bytes(bytes: &[u8]) -> Result<(SettingsDocument, bool, Vec<Str
         "git",
         "tools",
         "updates",
+        "palette",
         "revision",
         "updated_at_unix_ms",
     ]
@@ -595,6 +598,7 @@ fn parse_settings_bytes(bytes: &[u8]) -> Result<(SettingsDocument, bool, Vec<Str
             "git",
             "tools",
             "updates",
+            "palette",
             "restore_session",
             "sidebar_visible",
             "preview_visible",
@@ -631,6 +635,7 @@ fn parse_settings_bytes(bytes: &[u8]) -> Result<(SettingsDocument, bool, Vec<Str
             "git",
             "tools",
             "updates",
+            "palette",
         ] {
             if let Some(value) = sanitized.get(key) {
                 filtered.insert(key.to_string(), value.clone());
@@ -670,6 +675,7 @@ struct LegacyUiPreferencesFile {
     git_branch_favorites: BTreeMap<String, BTreeSet<String>>,
     git_protected_patterns: BTreeMap<String, BTreeSet<String>>,
     tool_policy: ToolPolicy,
+    palette_history: PaletteHistory,
 }
 
 impl Default for LegacyUiPreferencesFile {
@@ -693,6 +699,7 @@ impl Default for LegacyUiPreferencesFile {
             git_branch_favorites: defaults.git_branch_favorites,
             git_protected_patterns: defaults.git_protected_patterns,
             tool_policy: defaults.tool_policy,
+            palette_history: defaults.palette_history,
         }
     }
 }
@@ -729,6 +736,7 @@ fn settings_from_legacy(legacy: LegacyUiPreferencesFile) -> SettingsDocument {
             recent: legacy.tool_policy.recent_tool_ids,
             recent_applications: Vec::new(),
         },
+        palette: legacy.palette_history,
         ..SettingsDocument::default()
     }
 }
@@ -939,6 +947,7 @@ fn normalize_settings(document: &mut SettingsDocument) -> Result<(), CoreError> 
     }
     document.tools.recent.truncate(5);
     document.tools.recent_applications.truncate(5);
+    document.palette.normalize();
     Ok(())
 }
 
@@ -1022,6 +1031,9 @@ fn changed_settings_fields(before: &SettingsDocument, after: &SettingsDocument) 
     }
     if before.tools.recent_applications != after.tools.recent_applications {
         fields.push("tools.recent_applications".to_string());
+    }
+    if before.palette != after.palette {
+        fields.push("palette".to_string());
     }
     if before.updates.auto_update != after.updates.auto_update {
         fields.push("updates.auto_update".to_string());

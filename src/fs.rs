@@ -284,12 +284,18 @@ struct WatchedDirectoryRoot {
 }
 
 #[derive(Default)]
+struct WatcherOps {
+    watch: Vec<PathBuf>,
+    unwatch: Vec<PathBuf>,
+}
+
+#[derive(Default)]
 struct DirectorySnapshotCache {
     entries: HashMap<DirectoryCacheKey, DirectoryCacheEntry>,
     inflight: HashMap<DirectoryCacheKey, Arc<InflightDirectoryLoad>>,
     watched_roots: HashMap<PathBuf, WatchedDirectoryRoot>,
     root_aliases: HashMap<PathBuf, PathBuf>,
-    watcher: Option<RecommendedWatcher>,
+    watcher: Option<Arc<Mutex<RecommendedWatcher>>>,
     watcher_attempted: bool,
     clock: u64,
     total_entries: usize,
@@ -310,7 +316,8 @@ impl DirectorySnapshotCache {
             }
             invalidate_directory_cache_from_watcher(&event.paths);
         })
-        .ok();
+        .ok()
+        .map(|watcher| Arc::new(Mutex::new(watcher)));
     }
 
     fn tick(&mut self) -> u64 {
@@ -318,28 +325,24 @@ impl DirectorySnapshotCache {
         self.clock
     }
 
-    fn ensure_watch(&mut self, root: &Path) {
+    fn ensure_watch(&mut self, root: &Path) -> Option<PathBuf> {
         if self.root_aliases.contains_key(root) {
-            return;
+            return None;
         }
-        let Some(watcher) = self.watcher.as_mut() else {
-            return;
-        };
+        self.watcher.as_ref()?;
         let watch_root = canonical_cache_path(root);
-        if !self.watched_roots.contains_key(&watch_root) {
-            if watcher
-                .watch(&watch_root, RecursiveMode::NonRecursive)
-                .is_err()
-            {
-                return;
-            }
+        let needs_watch = !self.watched_roots.contains_key(&watch_root);
+        if needs_watch {
             self.watched_roots
                 .insert(watch_root.clone(), WatchedDirectoryRoot { revision: 0 });
         }
-        self.root_aliases.insert(root.to_path_buf(), watch_root);
+        self.root_aliases
+            .insert(root.to_path_buf(), watch_root.clone());
+        needs_watch.then_some(watch_root)
     }
 
-    fn reconcile_watches(&mut self) {
+    fn reconcile_watches(&mut self) -> WatcherOps {
+        let mut ops = WatcherOps::default();
         let needed = self
             .entries
             .keys()
@@ -359,14 +362,17 @@ impl DirectorySnapshotCache {
             if self.root_aliases.values().any(|value| value == &watch_root) {
                 continue;
             }
-            if let Some(watcher) = self.watcher.as_mut() {
-                let _ = watcher.unwatch(&watch_root);
+            if self.watcher.is_some() {
+                ops.unwatch.push(watch_root.clone());
             }
             self.watched_roots.remove(&watch_root);
         }
         for root in needed {
-            self.ensure_watch(&root);
+            if let Some(watch_root) = self.ensure_watch(&root) {
+                ops.watch.push(watch_root);
+            }
         }
+        ops
     }
 
     fn evict_to_budget(&mut self, keep: &DirectoryCacheKey, count: usize) {
@@ -388,16 +394,14 @@ impl DirectorySnapshotCache {
         }
     }
 
-    fn insert(&mut self, key: DirectoryCacheKey, snapshot: Arc<DirectorySnapshot>) {
+    fn insert(&mut self, key: DirectoryCacheKey, snapshot: Arc<DirectorySnapshot>) -> WatcherOps {
         let count = snapshot.entries.len();
         self.evict_to_budget(&key, count);
         if count > DIRECTORY_SNAPSHOT_CACHE_MAX_ENTRIES {
-            self.reconcile_watches();
-            return;
+            return self.reconcile_watches();
         }
         let Some(identity) = DirectoryIdentity::read(&snapshot.path) else {
-            self.reconcile_watches();
-            return;
+            return self.reconcile_watches();
         };
         let watch_root = self
             .root_aliases
@@ -421,10 +425,10 @@ impl DirectorySnapshotCache {
             self.total_entries = self.total_entries.saturating_sub(previous.entry_count);
         }
         self.total_entries = self.total_entries.saturating_add(count);
-        self.reconcile_watches();
+        self.reconcile_watches()
     }
 
-    fn invalidate_paths(&mut self, paths: &[PathBuf], reconcile: bool) {
+    fn invalidate_paths(&mut self, paths: &[PathBuf], reconcile: bool) -> WatcherOps {
         let mut roots = HashSet::new();
         for changed in paths {
             let changed = normalize_cache_path(changed);
@@ -473,8 +477,25 @@ impl DirectorySnapshotCache {
             }
         }
         if reconcile {
-            self.reconcile_watches();
+            return self.reconcile_watches();
         }
+        WatcherOps::default()
+    }
+}
+
+fn apply_watcher_ops(watcher: Option<Arc<Mutex<RecommendedWatcher>>>, ops: WatcherOps) {
+    if ops.unwatch.is_empty() && ops.watch.is_empty() {
+        return;
+    }
+    let Some(watcher) = watcher else {
+        return;
+    };
+    let mut watcher = watcher.lock().unwrap_or_else(|error| error.into_inner());
+    for root in ops.unwatch {
+        let _ = watcher.unwatch(&root);
+    }
+    for root in ops.watch {
+        let _ = watcher.watch(&root, RecursiveMode::NonRecursive);
     }
 }
 
@@ -523,12 +544,16 @@ fn next_snapshot_revision() -> u64 {
 
 /// Drops all cached directory snapshots. In-flight loads finish normally but are not cached.
 pub fn clear_directory_cache() {
-    let mut cache = directory_snapshot_cache()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    cache.entries.clear();
-    cache.total_entries = 0;
-    cache.reconcile_watches();
+    let (watcher, ops) = {
+        let mut cache = directory_snapshot_cache()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        cache.entries.clear();
+        cache.total_entries = 0;
+        let ops = cache.reconcile_watches();
+        (cache.watcher.clone(), ops)
+    };
+    apply_watcher_ops(watcher, ops);
 }
 
 /// Invalidates cached listings for one directory.
@@ -542,9 +567,14 @@ pub fn invalidate_directory_cache_for_paths(paths: &[PathBuf]) {
         .iter()
         .map(|path| normalize_cache_path(path))
         .collect::<Vec<_>>();
-    if let Ok(mut cache) = directory_snapshot_cache().lock() {
-        cache.invalidate_paths(&normalized, true);
-    }
+    let (watcher, ops) = {
+        let Ok(mut cache) = directory_snapshot_cache().lock() else {
+            return;
+        };
+        let ops = cache.invalidate_paths(&normalized, true);
+        (cache.watcher.clone(), ops)
+    };
+    apply_watcher_ops(watcher, ops);
 }
 
 fn invalidate_directory_cache_from_watcher(paths: &[PathBuf]) {
@@ -553,7 +583,7 @@ fn invalidate_directory_cache_from_watcher(paths: &[PathBuf]) {
         .map(|path| normalize_cache_path(path))
         .collect::<Vec<_>>();
     if let Ok(mut cache) = directory_snapshot_cache().lock() {
-        cache.invalidate_paths(&normalized, false);
+        let _ = cache.invalidate_paths(&normalized, false);
     }
 }
 
@@ -964,11 +994,12 @@ pub fn load_directory_cached(
         path: normalize_cache_path(&path),
         sort,
     };
-    let (inflight, is_owner, start_revision) = {
+    let (watcher, watch_op, cached, load) = {
         let mut cache = directory_snapshot_cache()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        cache.ensure_watch(&key.path);
+        let watch_op = cache.ensure_watch(&key.path);
+        let watcher = cache.watcher.clone();
         let start_revision = cache
             .root_aliases
             .get(&key.path)
@@ -989,23 +1020,41 @@ pub fn load_directory_cached(
                 .get_mut(&key)
                 .expect("directory cache hit must still exist");
             entry.last_used = tick;
-            return Ok(Arc::clone(&entry.snapshot));
-        }
-        if let Some(entry) = cache.entries.remove(&key) {
-            cache.total_entries = cache.total_entries.saturating_sub(entry.entry_count);
-        }
-
-        if let Some(existing) = cache.inflight.get(&key).cloned() {
-            (existing, false, start_revision)
+            (watcher, watch_op, Some(Arc::clone(&entry.snapshot)), None)
         } else {
-            let load = Arc::new(InflightDirectoryLoad {
-                result: Mutex::new(None),
-                ready: Condvar::new(),
-            });
-            cache.inflight.insert(key.clone(), Arc::clone(&load));
-            (load, true, start_revision)
+            if let Some(entry) = cache.entries.remove(&key) {
+                cache.total_entries = cache.total_entries.saturating_sub(entry.entry_count);
+            }
+            let (inflight, is_owner) = if let Some(existing) = cache.inflight.get(&key).cloned() {
+                (existing, false)
+            } else {
+                let load = Arc::new(InflightDirectoryLoad {
+                    result: Mutex::new(None),
+                    ready: Condvar::new(),
+                });
+                cache.inflight.insert(key.clone(), Arc::clone(&load));
+                (load, true)
+            };
+            (
+                watcher,
+                watch_op,
+                None,
+                Some((inflight, is_owner, start_revision)),
+            )
         }
     };
+    apply_watcher_ops(
+        watcher,
+        WatcherOps {
+            watch: watch_op.into_iter().collect(),
+            unwatch: Vec::new(),
+        },
+    );
+    if let Some(snapshot) = cached {
+        return Ok(snapshot);
+    }
+    let (inflight, is_owner, start_revision) =
+        load.expect("cache lookup must return a load or hit");
 
     if !is_owner {
         let mut result = inflight
@@ -1034,30 +1083,34 @@ pub fn load_directory_cached(
         inflight.ready.notify_all();
     }
 
-    let mut cache = directory_snapshot_cache()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    if cache
-        .inflight
-        .get(&key)
-        .is_some_and(|candidate| Arc::ptr_eq(candidate, &inflight))
-    {
-        cache.inflight.remove(&key);
-    }
-    if let Ok(snapshot) = &result {
-        let revision_unchanged = cache
-            .root_aliases
-            .get(&key.path)
-            .and_then(|watch_root| cache.watched_roots.get(watch_root))
-            .is_none_or(|root| root.revision == start_revision);
-        if revision_unchanged {
-            cache.insert(key, Arc::clone(snapshot));
-        } else {
-            cache.reconcile_watches();
+    let (watcher, ops) = {
+        let mut cache = directory_snapshot_cache()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if cache
+            .inflight
+            .get(&key)
+            .is_some_and(|candidate| Arc::ptr_eq(candidate, &inflight))
+        {
+            cache.inflight.remove(&key);
         }
-    } else {
-        cache.reconcile_watches();
-    }
+        let ops = if let Ok(snapshot) = &result {
+            let revision_unchanged = cache
+                .root_aliases
+                .get(&key.path)
+                .and_then(|watch_root| cache.watched_roots.get(watch_root))
+                .is_none_or(|root| root.revision == start_revision);
+            if revision_unchanged {
+                cache.insert(key, Arc::clone(snapshot))
+            } else {
+                cache.reconcile_watches()
+            }
+        } else {
+            cache.reconcile_watches()
+        };
+        (cache.watcher.clone(), ops)
+    };
+    apply_watcher_ops(watcher, ops);
     result
 }
 

@@ -45,6 +45,7 @@ actions!(
         ShowColumnsView,
         TogglePathBar,
         NewTab,
+        ToggleVerticalSplit,
         CloseTab,
         NextTab,
         PreviousTab,

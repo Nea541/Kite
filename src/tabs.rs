@@ -1,12 +1,14 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::actions::{
-    CloseTab, NewTab, NextTab, PreviousTab, ShowDocumentsMode, ShowFilesMode, ShowGitMode,
+    CloseTab, NewTab, NextTab, OpenAgentReview, OpenGitClient, OpenGlobalSearch, OpenMindmap,
+    OpenSettings, OpenWorkbenchDocument, OpenWorkspaceEditor, PreviousTab, RefreshFolder,
+    ShowColumnsView, ShowDocumentsMode, ShowFilesMode, ShowGitMode, ShowListView, TogglePathBar,
 };
 use crate::app::{AppLaunchTarget, KiteApp, SharedClipboard, TabRequest};
 use crate::documents_workspace::{
@@ -23,8 +25,9 @@ use crate::windows_capability_ui::{
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, StyledExt as _, ThemeMode, TitleBar, h_flex, v_flex,
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, ThemeMode, TitleBar, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -35,8 +38,53 @@ const TAB_WIDTH: f32 = 154.;
 
 struct FilesTabEntry {
     view: Entity<KiteApp>,
+    split: Option<FilesSplitPane>,
     _subscription: Subscription,
     _tab_subscription: Subscription,
+}
+
+struct FilesSplitPane {
+    view: Entity<KiteApp>,
+    focused: SplitPaneFocus,
+    _subscription: Subscription,
+    _tab_subscription: Subscription,
+    _top_focus_subscription: Subscription,
+    _bottom_focus_subscription: Subscription,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SplitPaneFocus {
+    Top,
+    Bottom,
+}
+
+struct NewTabPalette {
+    input: Entity<InputState>,
+    selected: usize,
+    _subscription: Subscription,
+}
+
+#[derive(Clone)]
+enum NewTabTarget {
+    CurrentFolder(PathBuf),
+    OpenTab(usize),
+    Path(PathBuf),
+    Command(&'static str),
+}
+
+#[derive(Clone)]
+struct NewTabRow {
+    label: String,
+    detail: String,
+    badge: String,
+    icon: IconName,
+    target: NewTabTarget,
+}
+
+struct PaletteCommandSpec {
+    id: &'static str,
+    label: &'static str,
+    shortcut: &'static str,
 }
 
 pub struct KiteWindow {
@@ -49,6 +97,8 @@ pub struct KiteWindow {
     clipboard: SharedClipboard,
     files_tab_scroll: ScrollHandle,
     focus_handle: FocusHandle,
+    new_tab_palette: Option<NewTabPalette>,
+    _palette_escape_subscription: Subscription,
     restored_git_client_windows: Vec<GitClientWindowSessionDto>,
     status_message: Option<SharedString>,
     restore_warning: Option<SharedString>,
@@ -118,6 +168,28 @@ impl KiteWindow {
                 }
             },
         );
+        let weak_window = cx.weak_entity();
+        let palette_window = window.window_handle();
+        let palette_escape_subscription = cx.intercept_keystrokes(move |event, window, app| {
+            if !event.keystroke.key.eq_ignore_ascii_case("escape")
+                || window.window_handle() != palette_window
+            {
+                return;
+            }
+            let Some(entity) = weak_window.upgrade() else {
+                return;
+            };
+            let dismissed = entity.update(app, |this, cx| {
+                if this.new_tab_palette.is_none() {
+                    return false;
+                }
+                this.dismiss_new_tab_palette(window, cx);
+                true
+            });
+            if dismissed {
+                app.stop_propagation();
+            }
+        });
         let mut this = Self {
             files_tabs: Vec::new(),
             active_files_index: 0,
@@ -128,6 +200,8 @@ impl KiteWindow {
             clipboard,
             files_tab_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
+            new_tab_palette: None,
+            _palette_escape_subscription: palette_escape_subscription,
             restored_git_client_windows,
             status_message: None,
             restore_warning: None,
@@ -290,6 +364,7 @@ impl KiteWindow {
         let tab_subscription = self.subscribe_files_requests(&view, window, cx);
         let entry = FilesTabEntry {
             view,
+            split: None,
             _subscription: subscription,
             _tab_subscription: tab_subscription,
         };
@@ -371,6 +446,7 @@ impl KiteWindow {
 
     /// Synchronously persist the final session state during window close.
     fn flush_session(&mut self, cx: &App) {
+        let _ = session::flush_palette_history();
         let Some(mut state) = self.session_snapshot(cx) else {
             return;
         };
@@ -454,8 +530,8 @@ impl KiteWindow {
         cx.new(|cx| KiteApp::new_at(path, clipboard, window, cx))
     }
 
-    fn create_deferred_tab(
-        path: PathBuf,
+    fn create_deferred_launch_target(
+        target: AppLaunchTarget,
         clipboard: SharedClipboard,
         preferences: crate::windows_capability_ui::UiPreferences,
         agent_profiles: crate::windows_capability_ui::AgentProfileSnapshot,
@@ -463,7 +539,14 @@ impl KiteWindow {
         cx: &mut App,
     ) -> Entity<KiteApp> {
         cx.new(|cx| {
-            KiteApp::new_deferred_at(path, clipboard, preferences, agent_profiles, window, cx)
+            KiteApp::new_deferred_launch_target(
+                target,
+                clipboard,
+                preferences,
+                agent_profiles,
+                window,
+                cx,
+            )
         })
     }
 
@@ -492,14 +575,19 @@ impl KiteWindow {
             view,
             window,
             |this, source, request: &TabRequest, window, cx| {
-                if this.active_files_view_id() != Some(source.entity_id()) {
+                let Some((tab_index, pane)) = this.file_pane_for_entity(source.entity_id()) else {
+                    return;
+                };
+                if tab_index != this.active_files_index {
                     return;
                 }
+                this.note_split_pane_focus(tab_index, pane, window, cx);
                 match request {
                     TabRequest::New => this.on_new_tab(&NewTab, window, cx),
                     TabRequest::Close => this.on_close_tab(&CloseTab, window, cx),
                     TabRequest::Next => this.on_next_tab(&NextTab, window, cx),
                     TabRequest::Previous => this.on_previous_tab(&PreviousTab, window, cx),
+                    TabRequest::ToggleVerticalSplit => this.toggle_vertical_split(window, cx),
                     TabRequest::OpenDocument(path) => {
                         this.open_document_path(path.clone(), window, cx)
                     }
@@ -523,21 +611,68 @@ impl KiteWindow {
     }
 
     fn active_files_view_id(&self) -> Option<EntityId> {
-        self.files_tabs
-            .get(self.active_files_index)
-            .map(|entry| entry.view.entity_id())
+        self.active_files_view().map(|view| view.entity_id())
     }
 
     fn active_files_view(&self) -> Option<Entity<KiteApp>> {
-        self.files_tabs
-            .get(self.active_files_index)
-            .map(|entry| entry.view.clone())
+        let entry = self.files_tabs.get(self.active_files_index)?;
+        match entry.split.as_ref() {
+            Some(split) if split.focused == SplitPaneFocus::Bottom => Some(split.view.clone()),
+            _ => Some(entry.view.clone()),
+        }
     }
 
     fn active_files_path(&self, cx: &App) -> Option<PathBuf> {
+        self.active_files_view()
+            .map(|view| view.read(cx).current_dir().to_path_buf())
+    }
+
+    fn file_pane_for_entity(&self, entity_id: EntityId) -> Option<(usize, SplitPaneFocus)> {
         self.files_tabs
-            .get(self.active_files_index)
-            .map(|entry| entry.view.read(cx).current_dir().to_path_buf())
+            .iter()
+            .enumerate()
+            .find_map(|(index, entry)| {
+                if entry.view.entity_id() == entity_id {
+                    Some((index, SplitPaneFocus::Top))
+                } else if entry
+                    .split
+                    .as_ref()
+                    .is_some_and(|split| split.view.entity_id() == entity_id)
+                {
+                    Some((index, SplitPaneFocus::Bottom))
+                } else {
+                    None
+                }
+            })
+    }
+
+    fn note_split_pane_focus(
+        &mut self,
+        tab_index: usize,
+        pane: SplitPaneFocus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self
+            .files_tabs
+            .get_mut(tab_index)
+            .and_then(|entry| entry.split.as_mut())
+            .is_some_and(|split| {
+                if split.focused == pane {
+                    false
+                } else {
+                    split.focused = pane;
+                    true
+                }
+            });
+        if !changed {
+            return;
+        }
+        if self.active_files_index == tab_index {
+            self.sync_active_clipboard(cx);
+            self.update_window_title(window, cx);
+            cx.notify();
+        }
     }
 
     fn active_git_workspace(&self) -> Option<Entity<GitWorkspace>> {
@@ -572,8 +707,8 @@ impl KiteWindow {
     fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_mode {
             WorkbenchTabKind::Files => {
-                if let Some(entry) = self.files_tabs.get(self.active_files_index) {
-                    let handle = entry.view.read(cx).focus_handle(cx);
+                if let Some(view) = self.active_files_view() {
+                    let handle = view.read(cx).activation_focus_handle();
                     window.focus(&handle, cx);
                 } else {
                     window.focus(&self.focus_handle, cx);
@@ -680,6 +815,11 @@ impl KiteWindow {
             entry
                 .view
                 .update(cx, |app, cx| app.activate_deferred_startup(window, cx));
+            if let Some(split) = entry.split.as_ref() {
+                split
+                    .view
+                    .update(cx, |app, cx| app.activate_deferred_startup(window, cx));
+            }
         }
         self.files_tab_scroll.scroll_to_item(index);
         self.sync_active_clipboard(cx);
@@ -691,6 +831,19 @@ impl KiteWindow {
     }
 
     fn open_file_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let target = AppLaunchTarget::from_existing_path(path.clone()).unwrap_or(AppLaunchTarget {
+            directory: path,
+            file: None,
+        });
+        self.open_file_tab_target(target, window, cx);
+    }
+
+    fn open_file_tab_target(
+        &mut self,
+        target: AppLaunchTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (preferences, agent_profiles) = self
             .active_files_view()
             .map(|view| view.read(cx).deferred_tab_seed(cx))
@@ -705,8 +858,8 @@ impl KiteWindow {
                     },
                 )
             });
-        let view = Self::create_deferred_tab(
-            path,
+        let view = Self::create_deferred_launch_target(
+            target,
             self.clipboard.clone(),
             preferences,
             agent_profiles,
@@ -715,6 +868,804 @@ impl KiteWindow {
         );
         self.attach_files_tab(view, window, cx);
         self.activate_files_tab(self.files_tabs.len() - 1, window, cx);
+    }
+
+    fn toggle_vertical_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.active_files_index;
+        let has_split = self
+            .files_tabs
+            .get(index)
+            .is_some_and(|entry| entry.split.is_some());
+        if has_split {
+            let Some(entry) = self.files_tabs.get_mut(index) else {
+                return;
+            };
+            entry.split = None;
+            entry.view.update(cx, |app, _| app.set_split_active(false));
+            self.sync_active_clipboard(cx);
+            self.focus_active(window, cx);
+            self.update_window_title(window, cx);
+            cx.notify();
+            return;
+        }
+
+        let path = self
+            .active_files_path(cx)
+            .unwrap_or_else(KiteApp::default_directory);
+        self.install_split_target(
+            AppLaunchTarget {
+                directory: path,
+                file: None,
+            },
+            false,
+            window,
+            cx,
+        );
+    }
+
+    fn open_split_at_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let target = AppLaunchTarget::from_existing_path(path.clone()).unwrap_or(AppLaunchTarget {
+            directory: path,
+            file: None,
+        });
+        self.install_split_target(target, true, window, cx);
+    }
+
+    fn install_split_target(
+        &mut self,
+        target: AppLaunchTarget,
+        focus_new: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = self.active_files_index;
+        let Some(entry) = self.files_tabs.get(index) else {
+            return;
+        };
+        if let Some(split_view) = entry.split.as_ref().map(|split| split.view.clone()) {
+            split_view.update(cx, |app, cx| {
+                app.navigate_to_launch_target(target, window, cx)
+            });
+            if focus_new {
+                if let Some(split) = self
+                    .files_tabs
+                    .get_mut(index)
+                    .and_then(|entry| entry.split.as_mut())
+                {
+                    split.focused = SplitPaneFocus::Bottom;
+                }
+                self.sync_active_clipboard(cx);
+                self.focus_active(window, cx);
+                self.update_window_title(window, cx);
+                cx.notify();
+            }
+            return;
+        }
+
+        let (preferences, agent_profiles) = entry.view.read(cx).deferred_tab_seed(cx);
+        let split_view = Self::create_deferred_launch_target(
+            target,
+            self.clipboard.clone(),
+            preferences,
+            agent_profiles,
+            window,
+            cx,
+        );
+        split_view.update(cx, |app, _| app.set_split_active(true));
+        split_view.update(cx, |app, cx| app.activate_deferred_startup(window, cx));
+        let top_view = entry.view.clone();
+        top_view.update(cx, |app, _| app.set_split_active(true));
+
+        let tab_entity_id = top_view.entity_id();
+        let top_focus_handle = top_view.read(cx).split_focus_handle();
+        let top_focus_subscription =
+            cx.on_focus_in(&top_focus_handle, window, move |this, window, cx| {
+                this.note_split_pane_focus_for_tab_entity(
+                    tab_entity_id,
+                    SplitPaneFocus::Top,
+                    window,
+                    cx,
+                );
+            });
+        let bottom_entity_id = split_view.entity_id();
+        let bottom_focus_handle = split_view.read(cx).split_focus_handle();
+        let bottom_focus_subscription =
+            cx.on_focus_in(&bottom_focus_handle, window, move |this, window, cx| {
+                this.note_split_pane_focus_for_tab_entity(
+                    bottom_entity_id,
+                    SplitPaneFocus::Bottom,
+                    window,
+                    cx,
+                );
+            });
+        let subscription = self.subscribe_files_tab(&split_view, window, cx);
+        let tab_subscription = self.subscribe_files_requests(&split_view, window, cx);
+        if let Some(entry) = self.files_tabs.get_mut(index) {
+            entry.split = Some(FilesSplitPane {
+                view: split_view,
+                focused: if focus_new {
+                    SplitPaneFocus::Bottom
+                } else {
+                    SplitPaneFocus::Top
+                },
+                _subscription: subscription,
+                _tab_subscription: tab_subscription,
+                _top_focus_subscription: top_focus_subscription,
+                _bottom_focus_subscription: bottom_focus_subscription,
+            });
+        }
+        self.sync_active_clipboard(cx);
+        self.focus_active(window, cx);
+        self.update_window_title(window, cx);
+        cx.notify();
+    }
+
+    fn note_split_pane_focus_for_tab_entity(
+        &mut self,
+        tab_entity_id: EntityId,
+        pane: SplitPaneFocus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((tab_index, _)) = self.file_pane_for_entity(tab_entity_id) {
+            self.note_split_pane_focus(tab_index, pane, window, cx);
+        }
+    }
+
+    fn open_new_tab_palette(
+        &mut self,
+        command_mode: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(input) = self
+            .new_tab_palette
+            .as_ref()
+            .map(|palette| palette.input.clone())
+        {
+            let handle = input.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+            return;
+        }
+
+        let input = cx.new(|cx| {
+            let mut input =
+                InputState::new(window, cx).placeholder("输入文件夹或路径，输入 > 搜索命令");
+            input.set_clean_on_escape(false);
+            input
+        });
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    if let Some(palette) = this.new_tab_palette.as_mut() {
+                        palette.selected = 0;
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { shift, .. } => {
+                    this.choose_new_tab_row(*shift, window, cx);
+                }
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            },
+        );
+        let input_handle = input.clone();
+        self.new_tab_palette = Some(NewTabPalette {
+            input,
+            selected: 0,
+            _subscription: subscription,
+        });
+        if command_mode {
+            input_handle.update(cx, |input, cx| input.set_value(">", window, cx));
+        }
+        window.defer(cx, move |window, cx| {
+            input_handle.update(cx, |input, cx| {
+                input.focus(window, cx);
+            });
+        });
+        cx.notify();
+    }
+
+    fn dismiss_new_tab_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.new_tab_palette.take().is_none() {
+            return;
+        }
+        let _ = session::flush_palette_history();
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn handle_root_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.new_tab_palette.is_none() {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.dismiss_new_tab_palette(window, cx);
+            }
+            "up" | "down"
+                if !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.platform
+                    && !event.keystroke.modifiers.shift =>
+            {
+                let row_count = self.new_tab_palette_rows(cx).len();
+                if row_count == 0 {
+                    return;
+                }
+                let Some(palette) = self.new_tab_palette.as_mut() else {
+                    return;
+                };
+                palette.selected = if event.keystroke.key == "up" {
+                    palette.selected.saturating_sub(1)
+                } else {
+                    (palette.selected + 1).min(row_count - 1)
+                };
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn choose_new_tab_row(&mut self, split: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self
+            .new_tab_palette
+            .as_ref()
+            .map(|palette| palette.input.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        let selected = self
+            .new_tab_palette
+            .as_ref()
+            .map(|palette| palette.selected)
+            .unwrap_or(0);
+        let rows = self.new_tab_palette_rows(cx);
+        let Some(row) = rows
+            .get(selected.min(rows.len().saturating_sub(1)))
+            .cloned()
+        else {
+            return;
+        };
+
+        self.new_tab_palette = None;
+        if !query.is_empty()
+            && !query.starts_with('>')
+            && let Some(path) = self.new_tab_target_path(&row.target, cx)
+        {
+            session::record_palette_search_mapping(&query, &path);
+        }
+        if let NewTabTarget::Command(command_id) = &row.target {
+            session::record_palette_recent_command(command_id);
+        }
+        let _ = session::flush_palette_history();
+
+        match row.target {
+            NewTabTarget::OpenTab(index) if !split => self.activate_files_tab(index, window, cx),
+            NewTabTarget::OpenTab(index) => {
+                if let Some(path) = self
+                    .files_tabs
+                    .get(index)
+                    .map(|entry| entry.view.read(cx).current_dir().to_path_buf())
+                {
+                    self.open_split_at_path(path, window, cx);
+                }
+            }
+            NewTabTarget::CurrentFolder(path) | NewTabTarget::Path(path) => {
+                if split {
+                    self.open_split_at_path(path, window, cx);
+                } else {
+                    self.open_file_tab(path, window, cx);
+                }
+            }
+            NewTabTarget::Command(command_id) => {
+                self.run_new_tab_palette_command(command_id, window, cx);
+            }
+        }
+    }
+
+    fn new_tab_target_path(&self, target: &NewTabTarget, cx: &App) -> Option<PathBuf> {
+        match target {
+            NewTabTarget::CurrentFolder(path) | NewTabTarget::Path(path) => Some(path.clone()),
+            NewTabTarget::OpenTab(index) => self
+                .files_tabs
+                .get(*index)
+                .map(|entry| entry.view.read(cx).current_dir().to_path_buf()),
+            NewTabTarget::Command(_) => None,
+        }
+    }
+
+    fn run_new_tab_palette_command(
+        &mut self,
+        command_id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command_id {
+            "new_tab" => {
+                let path = self
+                    .active_files_path(cx)
+                    .unwrap_or_else(KiteApp::default_directory);
+                self.open_file_tab(path, window, cx);
+            }
+            "toggle_vertical_split" => self.toggle_vertical_split(window, cx),
+            "close_tab" => self.on_close_tab(&CloseTab, window, cx),
+            _ => {
+                self.focus_active(window, cx);
+                if let Some(action) = palette_command_action(command_id) {
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_action(action, cx);
+                    });
+                }
+            }
+        }
+    }
+
+    fn new_tab_palette_rows(&self, cx: &App) -> Vec<NewTabRow> {
+        let query = self
+            .new_tab_palette
+            .as_ref()
+            .map(|palette| palette.input.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        if let Some(command_query) = query.strip_prefix('>') {
+            return self.new_tab_palette_command_rows(command_query.trim());
+        }
+
+        let current = self
+            .active_files_path(cx)
+            .unwrap_or_else(KiteApp::default_directory);
+        let history = session::palette_history_snapshot();
+        let mut rows = Vec::new();
+        let mut seen = HashSet::new();
+
+        if query.is_empty() {
+            let key = palette_path_key(&current);
+            if seen.insert(key) {
+                rows.push(NewTabRow {
+                    label: tab_label(&current),
+                    detail: current.display().to_string(),
+                    badge: "打开新标签页".to_string(),
+                    icon: IconName::Plus,
+                    target: NewTabTarget::CurrentFolder(current.clone()),
+                });
+            }
+            for (index, entry) in self
+                .files_tabs
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != self.active_files_index)
+                .take(4)
+            {
+                let path = entry.view.read(cx).current_dir().to_path_buf();
+                if seen.insert(palette_path_key(&path)) {
+                    rows.push(NewTabRow {
+                        label: tab_label(&path),
+                        detail: path.display().to_string(),
+                        badge: "切换到标签页".to_string(),
+                        icon: IconName::List,
+                        target: NewTabTarget::OpenTab(index),
+                    });
+                }
+            }
+            for raw in history.recent_paths.iter().take(10) {
+                let path = PathBuf::from(raw);
+                if raw.trim().is_empty() || !seen.insert(palette_path_key(&path)) {
+                    continue;
+                }
+                rows.push(NewTabRow {
+                    label: tab_label(&path),
+                    detail: path.display().to_string(),
+                    badge: "最近".to_string(),
+                    icon: IconName::RotateCw,
+                    target: NewTabTarget::Path(path),
+                });
+                if rows.len() >= 8 {
+                    break;
+                }
+            }
+            let home = KiteApp::default_directory();
+            if rows.len() < 8 && seen.insert(palette_path_key(&home)) {
+                rows.push(NewTabRow {
+                    label: "主文件夹".to_string(),
+                    detail: home.display().to_string(),
+                    badge: "位置".to_string(),
+                    icon: IconName::House,
+                    target: NewTabTarget::Path(home),
+                });
+            }
+            rows.truncate(8);
+            return rows;
+        }
+
+        if let Some(candidate) = resolve_palette_path(&query, &current)
+            && (looks_like_palette_path(&query) || candidate.exists())
+        {
+            seen.insert(palette_path_key(&candidate));
+            rows.push(NewTabRow {
+                label: tab_label(&candidate),
+                detail: candidate.display().to_string(),
+                badge: "打开路径".to_string(),
+                icon: IconName::ArrowRight,
+                target: NewTabTarget::Path(candidate),
+            });
+        }
+
+        let mut mapped = history
+            .search_mappings
+            .iter()
+            .filter_map(|mapping| {
+                let score = palette_mapping_score(&mapping.query, &query)?;
+                let path = PathBuf::from(&mapping.path);
+                Some((
+                    score,
+                    NewTabRow {
+                        label: tab_label(&path),
+                        detail: path.display().to_string(),
+                        badge: "历史搜索".to_string(),
+                        icon: IconName::RotateCw,
+                        target: NewTabTarget::Path(path),
+                    },
+                ))
+            })
+            .collect::<Vec<_>>();
+        mapped.sort_by_key(|left| std::cmp::Reverse(left.0));
+        for (_, row) in mapped.into_iter().take(3) {
+            if rows.len() >= 8 {
+                break;
+            }
+            if let Some(path) = new_tab_row_path(&row)
+                && !seen.insert(palette_path_key(&path))
+            {
+                continue;
+            }
+            rows.push(row);
+        }
+
+        let mut candidates = Vec::new();
+        for (index, entry) in self.files_tabs.iter().enumerate() {
+            if index == self.active_files_index {
+                continue;
+            }
+            let path = entry.view.read(cx).current_dir().to_path_buf();
+            let label = tab_label(&path);
+            let detail = path.display().to_string();
+            if let Some(score) = palette_fuzzy_score(&query, &format!("{label} {detail}")) {
+                candidates.push((
+                    score,
+                    index,
+                    NewTabRow {
+                        label,
+                        detail,
+                        badge: "切换到标签页".to_string(),
+                        icon: IconName::List,
+                        target: NewTabTarget::OpenTab(index),
+                    },
+                ));
+            }
+        }
+        for raw in history.recent_paths.iter().take(24) {
+            let path = PathBuf::from(raw);
+            let label = tab_label(&path);
+            let detail = path.display().to_string();
+            if let Some(score) = palette_fuzzy_score(&query, &format!("{label} {detail}")) {
+                candidates.push((
+                    score,
+                    1000,
+                    NewTabRow {
+                        label,
+                        detail,
+                        badge: "最近".to_string(),
+                        icon: IconName::RotateCw,
+                        target: NewTabTarget::Path(path),
+                    },
+                ));
+            }
+        }
+        let home = KiteApp::default_directory();
+        if let Some(score) = palette_fuzzy_score(&query, &format!("主文件夹 {}", home.display()))
+        {
+            candidates.push((
+                score,
+                2000,
+                NewTabRow {
+                    label: "主文件夹".to_string(),
+                    detail: home.display().to_string(),
+                    badge: "位置".to_string(),
+                    icon: IconName::House,
+                    target: NewTabTarget::Path(home),
+                },
+            ));
+        }
+        candidates.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+        for (_, _, row) in candidates {
+            if rows.len() >= 8 {
+                break;
+            }
+            if let Some(path) = new_tab_row_path(&row)
+                && !seen.insert(palette_path_key(&path))
+            {
+                continue;
+            }
+            rows.push(row);
+        }
+        rows.truncate(8);
+        rows
+    }
+
+    fn new_tab_palette_command_rows(&self, query: &str) -> Vec<NewTabRow> {
+        let history = session::palette_history_snapshot();
+        let mut ordered = Vec::new();
+        let mut seen = HashSet::new();
+        for command_id in history.recent_commands.iter().take(12) {
+            if seen.insert(command_id.as_str())
+                && let Some(spec) = palette_command_spec(command_id)
+            {
+                ordered.push(spec);
+            }
+        }
+        for spec in PALETTE_COMMANDS {
+            if seen.insert(spec.id) {
+                ordered.push(spec);
+            }
+        }
+
+        let mut rows = ordered
+            .into_iter()
+            .enumerate()
+            .filter_map(|(order, spec)| {
+                palette_fuzzy_score(query, spec.label).map(|score| (score, order, spec))
+            })
+            .collect::<Vec<_>>();
+        if !query.is_empty() {
+            rows.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+        }
+        rows.into_iter()
+            .take(8)
+            .map(|(_, _, spec)| NewTabRow {
+                label: spec.label.to_string(),
+                detail: String::new(),
+                badge: palette_shortcut_label(spec.shortcut),
+                icon: IconName::Palette,
+                target: NewTabTarget::Command(spec.id),
+            })
+            .collect()
+    }
+
+    fn render_new_tab_palette(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(palette) = self.new_tab_palette.as_ref() else {
+            return div().into_any_element();
+        };
+        let query = palette.input.read(cx).value().trim().to_string();
+        let command_mode = query.starts_with('>');
+        let rows = self.new_tab_palette_rows(cx);
+        let selected_index = palette.selected.min(rows.len().saturating_sub(1));
+        let foreground = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = crate::gpui_theme::glass_border(cx);
+        let hairline = crate::gpui_theme::hairline(cx);
+        let hover = crate::gpui_theme::hover_surface(cx);
+        let control = crate::gpui_theme::control_surface(cx);
+        let selected_bg = crate::gpui_theme::selected_row_bg(cx, true);
+        let selected_fg = crate::gpui_theme::selected_row_fg(cx, true);
+
+        let row_elements = if rows.is_empty() {
+            vec![
+                h_flex()
+                    .h(px(44.))
+                    .w_full()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .child("没有匹配的文件夹或命令")
+                    .into_any_element(),
+            ]
+        } else {
+            rows.into_iter()
+                .enumerate()
+                .map(|(index, row)| {
+                    let selected = index == selected_index;
+                    h_flex()
+                        .id(format!("new-tab-palette-row-{index}"))
+                        .h(px(38.))
+                        .mx(px(6.))
+                        .px(px(10.))
+                        .gap(px(9.))
+                        .items_center()
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .occlude()
+                        .bg(if selected {
+                            selected_bg
+                        } else {
+                            transparent_black()
+                        })
+                        .when(!selected, |this| this.hover(move |style| style.bg(hover)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            if let Some(palette) = this.new_tab_palette.as_mut() {
+                                palette.selected = index;
+                            }
+                            this.choose_new_tab_row(false, window, cx);
+                        }))
+                        .child(Icon::new(row.icon).size(px(14.)).text_color(if selected {
+                            selected_fg
+                        } else {
+                            muted
+                        }))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(8.))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .max_w(px(280.))
+                                        .truncate()
+                                        .text_size(px(12.5))
+                                        .font_semibold()
+                                        .text_color(if selected { selected_fg } else { foreground })
+                                        .child(row.label),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .text_color(if selected {
+                                            selected_fg.opacity(0.78)
+                                        } else {
+                                            muted
+                                        })
+                                        .child(row.detail),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w(px(150.))
+                                .truncate()
+                                .text_size(px(10.5))
+                                .text_color(if selected {
+                                    selected_fg.opacity(0.78)
+                                } else {
+                                    muted
+                                })
+                                .child(row.badge),
+                        )
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let key_hint = |key: &'static str, label: &'static str| {
+            h_flex()
+                .gap(px(5.))
+                .items_center()
+                .child(
+                    div()
+                        .px(px(5.))
+                        .h(px(20.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(hairline)
+                        .bg(control)
+                        .text_size(px(10.))
+                        .text_color(muted)
+                        .child(key),
+                )
+                .child(div().text_size(px(11.)).text_color(muted).child(label))
+                .into_any_element()
+        };
+
+        let mut footer = h_flex()
+            .h(px(36.))
+            .w_full()
+            .flex_shrink_0()
+            .px(px(12.))
+            .gap(px(14.))
+            .items_center()
+            .border_t_1()
+            .border_color(hairline)
+            .text_color(muted)
+            .child(key_hint(
+                "Enter",
+                if command_mode {
+                    "运行命令"
+                } else {
+                    "打开新标签页"
+                },
+            ));
+        if !command_mode {
+            footer = footer.child(key_hint("Shift+Enter", "上下分栏"));
+        }
+        footer = footer
+            .child(key_hint("Esc", "关闭"))
+            .when(!command_mode, |this| {
+                this.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_right()
+                        .text_size(px(11.))
+                        .text_color(muted)
+                        .child("输入 > 搜索命令"),
+                )
+            });
+
+        let card = v_flex()
+            .id("new-tab-palette")
+            .w(px(760.))
+            .max_w(relative(0.92))
+            .rounded(px(16.))
+            .overflow_hidden()
+            .bg(crate::gpui_theme::glass_surface(cx, true))
+            .border_1()
+            .border_color(border)
+            .shadow_lg()
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()))
+            .child(
+                h_flex()
+                    .h(px(48.))
+                    .w_full()
+                    .px(px(12.))
+                    .items_center()
+                    .border_b_1()
+                    .border_color(hairline)
+                    .child(
+                        Input::new(&palette.input)
+                            .aria_label("打开路径或搜索命令")
+                            .prefix(Icon::new(IconName::Search).size(px(14.)))
+                            .small()
+                            .flex_1()
+                            .rounded(px(10.))
+                            .bg(crate::gpui_theme::search_active_surface(cx))
+                            .border_color(cx.theme().primary),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("new-tab-palette-list")
+                    .w_full()
+                    .py(px(6.))
+                    .children(row_elements),
+            )
+            .child(footer);
+
+        div()
+            .id("new-tab-palette-backdrop")
+            .absolute()
+            .top(px(TAB_BAR_HEIGHT))
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .occlude()
+            .bg(cx.theme().background.opacity(0.28))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.dismiss_new_tab_palette(window, cx);
+            }))
+            .child(
+                h_flex()
+                    .size_full()
+                    .items_start()
+                    .justify_center()
+                    .pt(px(10.))
+                    .child(card),
+            )
+            .into_any_element()
     }
 
     fn close_file_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -730,10 +1681,7 @@ impl KiteWindow {
 
     fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
         kite_core::perf_trace::mark("windows.new_tab_requested");
-        let path = self
-            .active_files_path(cx)
-            .unwrap_or_else(KiteApp::default_directory);
-        self.open_file_tab(path, window, cx);
+        self.open_new_tab_palette(false, window, cx);
         kite_core::perf_trace::mark("windows.new_tab_ready");
     }
 
@@ -1139,17 +2087,58 @@ impl KiteWindow {
 
     fn render_files_workspace(
         &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(view) = self.active_files_view() else {
+        let index = self.active_files_index;
+        let Some(entry) = self.files_tabs.get(index) else {
             return div().into_any_element();
+        };
+        let top = entry.view.clone();
+        let bottom = entry.split.as_ref().map(|split| split.view.clone());
+        let Some(bottom) = bottom else {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(top)
+                .into_any_element();
+        };
+
+        let previous = self
+            .files_tabs
+            .get(index)
+            .and_then(|entry| entry.split.as_ref())
+            .map(|split| split.focused)
+            .unwrap_or(SplitPaneFocus::Top);
+        let top_focused = top.read(cx).contains_split_focus(window, cx);
+        let bottom_focused = bottom.read(cx).contains_split_focus(window, cx);
+        let focused = if top_focused {
+            SplitPaneFocus::Top
+        } else if bottom_focused {
+            SplitPaneFocus::Bottom
+        } else {
+            previous
+        };
+        if let Some(split) = self
+            .files_tabs
+            .get_mut(index)
+            .and_then(|entry| entry.split.as_mut())
+        {
+            split.focused = focused;
+        }
+        let (host, peer, host_is_top) = if focused == SplitPaneFocus::Top {
+            (top, bottom, true)
+        } else {
+            (bottom, top, false)
         };
         div()
             .flex_1()
             .min_h_0()
             .w_full()
-            .child(view)
+            .child(host.update(cx, |app, cx| {
+                app.render_split_workspace(peer, host_is_top, window, cx)
+            }))
             .into_any_element()
     }
 
@@ -1184,6 +2173,269 @@ impl KiteWindow {
             )
             .into_any_element()
     }
+}
+
+const PALETTE_COMMANDS: &[PaletteCommandSpec] = &[
+    PaletteCommandSpec {
+        id: "new_tab",
+        label: "新建标签页",
+        shortcut: "T",
+    },
+    PaletteCommandSpec {
+        id: "toggle_vertical_split",
+        label: "切换上下分栏",
+        shortcut: "\\",
+    },
+    PaletteCommandSpec {
+        id: "close_tab",
+        label: "关闭当前标签页",
+        shortcut: "W",
+    },
+    PaletteCommandSpec {
+        id: "show_files",
+        label: "切换到 Files",
+        shortcut: "1",
+    },
+    PaletteCommandSpec {
+        id: "show_git",
+        label: "切换到 Git",
+        shortcut: "2",
+    },
+    PaletteCommandSpec {
+        id: "show_documents",
+        label: "切换到 Documents",
+        shortcut: "3",
+    },
+    PaletteCommandSpec {
+        id: "show_list",
+        label: "切换为列表视图",
+        shortcut: "Shift+1",
+    },
+    PaletteCommandSpec {
+        id: "show_columns",
+        label: "切换为分栏视图",
+        shortcut: "Shift+2",
+    },
+    PaletteCommandSpec {
+        id: "toggle_path_bar",
+        label: "显示或隐藏路径栏",
+        shortcut: "Alt+P",
+    },
+    PaletteCommandSpec {
+        id: "refresh",
+        label: "刷新当前文件夹",
+        shortcut: "R",
+    },
+    PaletteCommandSpec {
+        id: "global_search",
+        label: "打开全局搜索",
+        shortcut: "Shift+F",
+    },
+    PaletteCommandSpec {
+        id: "open_documents",
+        label: "打开 Documents 窗口",
+        shortcut: "",
+    },
+    PaletteCommandSpec {
+        id: "open_mindmap",
+        label: "打开 Mindmap 编辑器",
+        shortcut: "",
+    },
+    PaletteCommandSpec {
+        id: "open_workspace_editor",
+        label: "在编辑器中打开",
+        shortcut: "",
+    },
+    PaletteCommandSpec {
+        id: "open_git",
+        label: "打开 Git 客户端",
+        shortcut: "Shift+G",
+    },
+    PaletteCommandSpec {
+        id: "agent_review",
+        label: "审阅 Agent 结果",
+        shortcut: "Shift+A",
+    },
+    PaletteCommandSpec {
+        id: "open_settings",
+        label: "打开设置",
+        shortcut: "",
+    },
+];
+
+fn palette_command_spec(id: &str) -> Option<&'static PaletteCommandSpec> {
+    PALETTE_COMMANDS.iter().find(|spec| spec.id == id)
+}
+
+fn palette_command_action(id: &str) -> Option<Box<dyn Action>> {
+    match id {
+        "show_files" => Some(Box::new(ShowFilesMode)),
+        "show_git" => Some(Box::new(ShowGitMode)),
+        "show_documents" => Some(Box::new(ShowDocumentsMode)),
+        "show_list" => Some(Box::new(ShowListView)),
+        "show_columns" => Some(Box::new(ShowColumnsView)),
+        "toggle_path_bar" => Some(Box::new(TogglePathBar)),
+        "refresh" => Some(Box::new(RefreshFolder)),
+        "global_search" => Some(Box::new(OpenGlobalSearch)),
+        "open_documents" => Some(Box::new(OpenWorkbenchDocument)),
+        "open_mindmap" => Some(Box::new(OpenMindmap)),
+        "open_workspace_editor" => Some(Box::new(OpenWorkspaceEditor)),
+        "open_git" => Some(Box::new(OpenGitClient)),
+        "agent_review" => Some(Box::new(OpenAgentReview)),
+        "open_settings" => Some(Box::new(OpenSettings)),
+        _ => None,
+    }
+}
+
+fn palette_shortcut_label(key: &str) -> String {
+    if key.is_empty() {
+        return String::new();
+    }
+    if cfg!(target_os = "macos") {
+        match key {
+            "Shift+1" => "⇧⌘1".to_string(),
+            "Shift+2" => "⇧⌘2".to_string(),
+            "Alt+P" => "⌥⌘P".to_string(),
+            "Shift+F" => "⇧⌘F".to_string(),
+            "Shift+G" => "⇧⌘G".to_string(),
+            "Shift+A" => "⇧⌘A".to_string(),
+            _ => format!("⌘{key}"),
+        }
+    } else {
+        format!("Ctrl+{key}")
+    }
+}
+
+fn palette_path_key(path: &Path) -> String {
+    let text = path.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    }
+}
+
+fn new_tab_row_path(row: &NewTabRow) -> Option<PathBuf> {
+    match &row.target {
+        NewTabTarget::CurrentFolder(path) | NewTabTarget::Path(path) => Some(path.clone()),
+        NewTabTarget::OpenTab(_) | NewTabTarget::Command(_) => None,
+    }
+}
+
+fn looks_like_palette_path(query: &str) -> bool {
+    let query = query.trim();
+    if query.is_empty() {
+        return false;
+    }
+    if query.starts_with("file://")
+        || query.starts_with('~')
+        || query.starts_with('.')
+        || query.starts_with('/')
+        || query.starts_with('\\')
+        || query.contains('/')
+        || query.contains('\\')
+    {
+        return true;
+    }
+    let bytes = query.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn resolve_palette_path(query: &str, base: &Path) -> Option<PathBuf> {
+    let query = query
+        .trim()
+        .trim_matches(|character| character == '"' || character == '\'');
+    if query.is_empty() {
+        return None;
+    }
+    if let Ok(url) = url::Url::parse(query)
+        && url.scheme() == "file"
+        && let Ok(path) = url.to_file_path()
+    {
+        return Some(path);
+    }
+
+    let home = dirs::home_dir();
+    let expanded = if query == "~" {
+        home.clone().unwrap_or_else(|| PathBuf::from(query))
+    } else if let Some(rest) = query
+        .strip_prefix("~/")
+        .or_else(|| query.strip_prefix("~\\"))
+    {
+        home.map(|home| home.join(rest))
+            .unwrap_or_else(|| PathBuf::from(query))
+    } else if let Some(rest) = query
+        .strip_prefix("$HOME/")
+        .or_else(|| query.strip_prefix("${HOME}/"))
+    {
+        home.map(|home| home.join(rest))
+            .unwrap_or_else(|| PathBuf::from(query))
+    } else if let Some(rest) = query
+        .strip_prefix("%USERPROFILE%\\")
+        .or_else(|| query.strip_prefix("%USERPROFILE%/"))
+    {
+        std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .map(|home| home.join(rest))
+            .unwrap_or_else(|| PathBuf::from(query))
+    } else {
+        PathBuf::from(query)
+    };
+
+    if expanded.is_absolute() || looks_like_palette_path(query) {
+        Some(expanded)
+    } else {
+        Some(base.join(expanded))
+    }
+}
+
+fn palette_mapping_score(mapping_query: &str, query: &str) -> Option<i32> {
+    if mapping_query.eq_ignore_ascii_case(query) {
+        Some(2000)
+    } else {
+        palette_fuzzy_score(query, mapping_query).map(|score| score + 100)
+    }
+}
+
+fn palette_fuzzy_score(query: &str, haystack: &str) -> Option<i32> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Some(0);
+    }
+    let haystack = haystack.to_lowercase();
+    if let Some(position) = haystack.find(&query) {
+        return Some(1200 - position.min(400) as i32);
+    }
+    let haystack_chars = haystack.chars().collect::<Vec<_>>();
+    let query_chars = query.chars().collect::<Vec<_>>();
+    if query_chars.len() > haystack_chars.len() {
+        return None;
+    }
+    let mut position = 0;
+    let mut score = 0;
+    let mut previous = None;
+    for character in query_chars {
+        let found = haystack_chars[position..]
+            .iter()
+            .position(|candidate| *candidate == character)?
+            + position;
+        score += if previous.is_some_and(|last| found == last + 1) {
+            12
+        } else {
+            4
+        };
+        if found == 0
+            || matches!(
+                haystack_chars.get(found - 1),
+                Some(' ' | '/' | '\\' | '-' | '_' | ':')
+            )
+        {
+            score += 8;
+        }
+        previous = Some(found);
+        position = found + 1;
+    }
+    Some(score)
 }
 
 fn tab_label(path: &Path) -> String {
@@ -1286,10 +2538,13 @@ impl Render for KiteWindow {
                 .child(self.documents.clone())
                 .into_any_element(),
         };
+        let palette_open = self.new_tab_palette.is_some();
+        let palette = self.render_new_tab_palette(cx);
         h_flex()
             .id("kite-window-root")
             .key_context("Kite")
             .track_focus(&self.focus_handle)
+            .capture_key_down(cx.listener(Self::handle_root_key_down))
             .relative()
             .size_full()
             .items_stretch()
@@ -1309,9 +2564,11 @@ impl Render for KiteWindow {
                     .min_w_0()
                     .min_h_0()
                     .h_full()
+                    .relative()
                     .child(top_bar)
                     .when_some(status_banner, |this, banner| this.child(banner))
-                    .child(content),
+                    .child(content)
+                    .when(palette_open, |this| this.child(palette)),
             )
     }
 }
@@ -1320,10 +2577,11 @@ impl Render for KiteWindow {
 mod tests {
     use super::{
         GitScopeUpdate, WORKBENCH_TAB_DOCUMENTS, WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT,
-        WorkbenchTabKind, active_after_close, mode_from_id, next_tab_index, previous_tab_index,
-        repository_key, should_refresh_git_scope,
+        WorkbenchTabKind, active_after_close, looks_like_palette_path, mode_from_id,
+        next_tab_index, palette_fuzzy_score, palette_mapping_score, previous_tab_index,
+        repository_key, resolve_palette_path, should_refresh_git_scope,
     };
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn tab_switching_wraps_in_both_directions() {
@@ -1374,5 +2632,46 @@ mod tests {
         assert!(!should_refresh_git_scope(false, GitScopeUpdate::Preserve));
         assert!(!should_refresh_git_scope(true, GitScopeUpdate::Preserve));
         assert!(should_refresh_git_scope(true, GitScopeUpdate::Apply));
+    }
+
+    #[test]
+    fn palette_search_prefers_contiguous_matches_and_accepts_subsequences() {
+        let contiguous = palette_fuzzy_score("docs", "Documents/docs").expect("match");
+        let subsequence = palette_fuzzy_score("dcs", "Documents").expect("match");
+        assert!(contiguous > subsequence);
+        assert!(palette_fuzzy_score("zzz", "Documents").is_none());
+    }
+
+    #[test]
+    fn palette_history_mapping_outranks_fuzzy_path_text() {
+        let mapped = palette_mapping_score("project", "project").expect("exact mapping");
+        let fuzzy = palette_fuzzy_score("project", "Projects/current").expect("fuzzy match");
+        assert!(mapped > fuzzy);
+        assert!(palette_mapping_score("proj", "project").is_some());
+    }
+
+    #[test]
+    fn palette_resolves_relative_file_urls_and_tilde_paths() {
+        let base = Path::new("/repo");
+        assert_eq!(
+            resolve_palette_path("src/main.rs", base),
+            Some(base.join("src/main.rs"))
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            resolve_palette_path("file:///repo/docs", base),
+            Some(PathBuf::from("/repo/docs"))
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            resolve_palette_path("file:///C:/repo/docs", base),
+            Some(PathBuf::from(r"C:\repo\docs"))
+        );
+        assert!(looks_like_palette_path("file:///repo/docs"));
+        assert!(looks_like_palette_path(r"C:\repo\docs"));
+        assert!(!looks_like_palette_path("Documents"));
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(resolve_palette_path("~", base), Some(home));
+        }
     }
 }
