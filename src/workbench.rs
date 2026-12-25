@@ -585,8 +585,8 @@ mod tests {
     }
 
     #[test]
-    fn unknown_formats_are_external_document_tabs() {
-        let path = temp_file("archive.zzz", "unknown");
+    fn unknown_binary_formats_are_external_document_tabs() {
+        let path = temp_file("archive.zzz", "\0\x01unknown binary");
         let registry = EditorRegistry::builtin();
         let tab = DocumentTab::from_path(&path, &registry).expect("external fallback tab");
         assert_eq!(tab.provider_id, PROVIDER_EXTERNAL);

@@ -1744,7 +1744,7 @@ impl SettingsWindow {
                                     let directory = std::path::Path::new(&config_path)
                                         .parent()
                                         .unwrap_or_else(|| std::path::Path::new("."));
-                                    if let Err(error) = open::that(directory) {
+                                    if let Err(error) = kite_core::fs::open_file(directory) {
                                         this.agent_message =
                                             Some(format!("无法打开配置目录：{error}").into());
                                         cx.notify();
@@ -3944,5 +3944,5 @@ fn open_update_log() -> Result<(), String> {
         .map_err(|error| format!("无法创建更新诊断日志目录：{error}"))?;
     let log = updates.join("update.log");
     let target: PathBuf = if log.is_file() { log } else { updates };
-    open::that(target).map_err(|error| format!("无法打开更新诊断日志：{error}"))
+    kite_core::fs::open_file(&target).map_err(|error| format!("无法打开更新诊断日志：{error}"))
 }

@@ -2299,11 +2299,18 @@ pub fn open_file(path: &Path) -> Result<(), String> {
         )
     };
     let code = result.0 as isize;
-    if code <= 32 {
-        Err(format!("打开文件失败：Windows 错误 {code}"))
-    } else {
-        Ok(())
+    if code > 32 {
+        return Ok(());
     }
+    let reason = match code {
+        0 => "系统资源不足",
+        2 => "文件或文件夹不存在",
+        3 => "路径不存在",
+        5 => "拒绝访问",
+        31 => "没有关联的默认程序",
+        _ => return Err(format!("打开文件失败：Windows 错误 {code}")),
+    };
+    Err(format!("打开文件失败：{reason}"))
 }
 
 #[cfg(not(target_os = "windows"))]

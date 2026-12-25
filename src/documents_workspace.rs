@@ -649,7 +649,7 @@ impl DocumentsWorkspace {
                 "text" | "image" | "video" | "mindmap"
             )
         {
-            open::that(path).map_err(|error| format!("无法使用系统程序打开文件：{error}"))?;
+            kite_core::fs::open_file(path)?;
             return Ok(OpenDocumentOutcome::External);
         }
 
@@ -680,7 +680,7 @@ impl DocumentsWorkspace {
         let prepared_session = resolution.session;
         let Some(view) = Self::create_view(&document, &self.registry, prepared_session, window, cx)
         else {
-            open::that(path).map_err(|error| format!("无法使用系统程序打开文件：{error}"))?;
+            kite_core::fs::open_file(path)?;
             return Ok(OpenDocumentOutcome::External);
         };
         let subscriptions = Self::subscribe_document(&view, window, cx);
@@ -1661,9 +1661,11 @@ impl Render for DocumentsWorkspace {
                     div()
                         .flex_shrink_0()
                         .w_full()
+                        .max_h(px(64.))
+                        .overflow_hidden()
                         .px_3()
                         .py_1p5()
-                        .bg(cx.theme().danger.opacity(0.12))
+                        .bg(cx.theme().danger.opacity(0.10))
                         .text_xs()
                         .text_color(cx.theme().danger)
                         .child(error.clone()),
@@ -2111,8 +2113,14 @@ impl DocumentsWindow {
             .when_some(self.sidebar_error.clone(), |this, error| {
                 this.child(
                     div()
-                        .px_3()
-                        .py_2()
+                        .mx_2()
+                        .my_1()
+                        .max_h(px(42.))
+                        .overflow_hidden()
+                        .rounded(px(6.))
+                        .bg(cx.theme().danger.opacity(0.10))
+                        .px_2()
+                        .py_1()
                         .text_xs()
                         .text_color(cx.theme().danger)
                         .child(error),

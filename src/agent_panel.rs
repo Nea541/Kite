@@ -587,6 +587,57 @@ impl AgentPanel {
         cx.notify();
     }
 
+    fn add_agent_preset(&mut self, preset_id: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(preset) = kite_core::agent::agent_presets()
+            .into_iter()
+            .find(|preset| preset.id == preset_id)
+            && let Some(existing) = self.profiles.profiles.iter().find(|profile| {
+                profile.supports_session() && profile_matches_preset(profile, &preset)
+            })
+        {
+            let profile_id = existing.id.clone();
+            self.select_profile(profile_id, cx);
+            return;
+        }
+
+        let Some(profile) =
+            kite_core::agent::preset_profile(preset_id, kite_core::agent::new_profile_id())
+        else {
+            self.notice = Some("未找到可添加的 Harness 预设".into());
+            cx.notify();
+            return;
+        };
+        let profile_id = profile.id.clone();
+        let label = profile.name.clone();
+        let saved = match ui_preferences::save_agent_profile(profile, None, false) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                self.notice = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        let snapshot = if saved.default_profile_id.as_deref() == Some(profile_id.as_str()) {
+            saved
+        } else {
+            ui_preferences::set_default_agent_profile(profile_id).unwrap_or(saved)
+        };
+        self.apply_agent_profiles(snapshot.clone(), cx);
+        self.notice = Some(format!("已添加 {label}，请在 Agent 设置中检查可执行文件与模型").into());
+
+        if let Some(main_app) = self.main_app.as_ref().and_then(WeakEntity::upgrade) {
+            let snapshot_for_app = snapshot;
+            cx.spawn(async move |_this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1))
+                    .await;
+                main_app.update(cx, |app, cx| app.apply_agent_profiles(snapshot_for_app, cx));
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
     fn select_permission_policy(&mut self, policy: PermissionPolicy, cx: &mut Context<Self>) {
         if self.is_running() {
             self.notice = Some("运行中的会话不能切换访问权限".into());
@@ -2015,9 +2066,49 @@ impl AgentPanel {
                                 }),
                         );
                     }
-                    if !has_choice {
+
+                    let missing_presets = kite_core::agent::agent_presets()
+                        .into_iter()
+                        .filter(|preset| {
+                            !profiles.profiles.iter().any(|profile| {
+                                profile.supports_session()
+                                    && profile_matches_preset(profile, preset)
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    if !missing_presets.is_empty() {
+                        if has_choice {
+                            menu = menu.separator();
+                        }
+                        for preset in missing_presets {
+                            let preset_id = preset.id.clone();
+                            let harness_icon = agent_harness_icon_for_preset(&preset);
+                            let panel = panel.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(format!("添加 {}", preset.name))
+                                    .icon(harness_icon)
+                                    .on_click(move |_, window, cx| {
+                                        let preset_id = preset_id.clone();
+                                        panel.update(cx, |this, cx| {
+                                            this.add_agent_preset(&preset_id, window, cx);
+                                        });
+                                    }),
+                            );
+                        }
+                    } else if !has_choice {
                         menu = menu.item(PopupMenuItem::new("未配置模型").disabled(true));
                     }
+
+                    let settings_panel = panel.clone();
+                    menu = menu.separator().item(
+                        PopupMenuItem::new("Agent 设置…")
+                            .icon(IconName::Settings)
+                            .on_click(move |_, window, cx| {
+                                settings_panel.update(cx, |this, cx| {
+                                    this.open_settings(window, cx);
+                                });
+                            }),
+                    );
                     menu
                 }),
             tooltip,
@@ -2685,12 +2776,44 @@ const CLAUDE_CODE_AGENT_ICON: &[u8] = include_bytes!("../assets/agent-icons/clau
 /// Matches `KiteAgentHarnessIcon` in the SwiftUI app: exact monochrome provider
 /// marks for Codex and Claude Code, with the SF Symbol-equivalent CPU glyph as
 /// the generic ACP fallback.
-fn agent_harness_icon(profile: Option<&AgentProfile>) -> Icon {
-    match AgentHarnessKind::from_profile(profile) {
+fn agent_harness_icon_for_kind(kind: AgentHarnessKind) -> Icon {
+    match kind {
         AgentHarnessKind::Codex => Icon::default().data(CODEX_AGENT_ICON),
         AgentHarnessKind::ClaudeCode => Icon::default().data(CLAUDE_CODE_AGENT_ICON),
         AgentHarnessKind::Generic => Icon::new(IconName::Cpu),
     }
+}
+
+fn agent_harness_icon(profile: Option<&AgentProfile>) -> Icon {
+    agent_harness_icon_for_kind(AgentHarnessKind::from_profile(profile))
+}
+
+fn agent_harness_icon_for_preset(preset: &kite_core::agent::AgentPreset) -> Icon {
+    agent_harness_icon_for_kind(AgentHarnessKind::from_identity(&format!(
+        "{} {}",
+        preset.id, preset.name
+    )))
+}
+
+fn profile_matches_preset(profile: &AgentProfile, preset: &kite_core::agent::AgentPreset) -> bool {
+    if profile.id.eq_ignore_ascii_case(&preset.id)
+        || profile.name.eq_ignore_ascii_case(&preset.name)
+    {
+        return true;
+    }
+    let preset_exe = Path::new(&preset.executable)
+        .file_name()
+        .and_then(|value| value.to_str());
+    let profile_exe = profile
+        .executable
+        .as_deref()
+        .map(Path::new)
+        .and_then(Path::file_name)
+        .and_then(|value| value.to_str());
+    matches!(
+        (preset_exe, profile_exe),
+        (Some(preset_exe), Some(profile_exe)) if preset_exe.eq_ignore_ascii_case(profile_exe)
+    )
 }
 
 fn profile_supports_fast_mode(profile: &AgentProfile) -> bool {
@@ -2705,7 +2828,38 @@ fn now_unix_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::AgentHarnessKind;
+    use super::{AgentHarnessKind, profile_matches_preset};
+
+    #[test]
+    fn builtin_presets_map_to_official_harness_identity() {
+        let presets = kite_core::agent::agent_presets();
+        let claude = presets
+            .iter()
+            .find(|preset| preset.id == "claude-code-acp")
+            .expect("Claude Code preset");
+        let codex = presets
+            .iter()
+            .find(|preset| preset.id == "codex-acp")
+            .expect("Codex preset");
+        assert_eq!(
+            AgentHarnessKind::from_identity(&format!("{} {}", claude.id, claude.name)),
+            AgentHarnessKind::ClaudeCode
+        );
+        assert_eq!(
+            AgentHarnessKind::from_identity(&format!("{} {}", codex.id, codex.name)),
+            AgentHarnessKind::Codex
+        );
+        let profile =
+            kite_core::agent::preset_profile("codex-acp", kite_core::agent::new_profile_id())
+                .expect("Codex profile");
+        assert!(profile.supports_session());
+        assert!(profile_matches_preset(&profile, codex));
+        assert!(kite_core::agent::preset_profile(
+            "claude-code-acp",
+            kite_core::agent::new_profile_id(),
+        )
+        .is_some_and(|profile| profile.supports_session()));
+    }
 
     #[test]
     fn harness_identity_matches_swiftui_precedence() {

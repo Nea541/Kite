@@ -455,7 +455,7 @@ impl GlobalSearchWindow {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    open::that(&path)
+                    kite_core::fs::open_file(&path)
                         .map_err(|error| format!("无法打开 {}：{error}", path.display()))
                 })
                 .await;

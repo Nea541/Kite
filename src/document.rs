@@ -572,6 +572,12 @@ impl EditorRegistry {
             return Ok(resolution(descriptor, provider, EditorMatchReason::Probe));
         }
 
+        if probe.is_some_and(probe_looks_like_text)
+            && let Some(provider) = self.provider(PROVIDER_TEXT)
+        {
+            return Ok(resolution(descriptor, provider, EditorMatchReason::Probe));
+        }
+
         let provider = self
             .provider(PROVIDER_EXTERNAL)
             .expect("built-in external provider");
@@ -712,6 +718,27 @@ fn read_probe_bytes_into(path: &Path, bytes: &mut Vec<u8>) -> Result<(), String>
     Ok(())
 }
 
+fn probe_looks_like_text(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return true;
+    }
+    if bytes.contains(&0) {
+        return false;
+    }
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if bytes.is_empty() || std::str::from_utf8(bytes).is_ok() {
+        return true;
+    }
+    // A bounded probe can end in the middle of a UTF-8 scalar. Trim at most three
+    // trailing bytes and accept the remainder only when it is valid UTF-8.
+    (1..=3).any(|trim| {
+        bytes
+            .len()
+            .checked_sub(trim)
+            .is_some_and(|len| len > 0 && std::str::from_utf8(&bytes[..len]).is_ok())
+    })
+}
+
 fn probe_image_kind(bytes: &[u8]) -> Option<DocumentKind> {
     let is_image = bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
@@ -839,8 +866,8 @@ mod tests {
     }
 
     #[test]
-    fn unknown_format_falls_back_to_external_instead_of_erroring() {
-        let path = temp_file("payload.zzz", b"not a recognized format");
+    fn unknown_binary_format_falls_back_to_external_instead_of_erroring() {
+        let path = temp_file("payload.zzz", b"\x00\xff\x10binary");
         let resolution = probe_document(&path).expect("probe should succeed");
         assert_eq!(resolution.provider_id.as_str(), PROVIDER_EXTERNAL);
         assert_eq!(resolution.matched, EditorMatchReason::Fallback);
@@ -849,6 +876,17 @@ mod tests {
             DocumentCapability::ExternalOpen
         );
         assert_eq!(resolution.descriptor.kind, DocumentKind::Unknown);
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn unknown_text_extension_opens_in_the_text_editor() {
+        let path = temp_file("release-note.1532", "普通文本内容\n第二行".as_bytes());
+        let resolution = probe_document(&path).expect("probe text");
+        assert_eq!(resolution.provider_id.as_str(), PROVIDER_TEXT);
+        assert_eq!(resolution.matched, EditorMatchReason::Probe);
+        assert_eq!(resolution.descriptor.kind, DocumentKind::Text);
+        assert!(resolution.capabilities.can_edit);
         let _ = fs::remove_dir_all(path.parent().expect("parent"));
     }
 

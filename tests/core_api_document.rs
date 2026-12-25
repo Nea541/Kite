@@ -991,7 +991,12 @@ fn mindmap_import_is_an_explicit_capability_not_a_document_provider() {
         ("unknown.zzz-kite", None),
     ] {
         let path = fixture.path(name);
-        fs::write(&path, b"fixture").unwrap();
+        let bytes: &[u8] = if name == "unknown.zzz-kite" {
+            b"\x00\x01\x02\x03"
+        } else {
+            b"fixture"
+        };
+        fs::write(&path, bytes).unwrap();
         let source = invoke(
             &mut api,
             "mindmap_import_inspect",

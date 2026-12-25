@@ -2823,7 +2823,7 @@ impl PreviewWindow {
         let Some(path) = self.tab(id).map(|tab| tab.path.clone()) else {
             return;
         };
-        match open::that(&path) {
+        match kite_core::fs::open_file(&path) {
             Ok(()) => self.notice = Some("已在系统视频播放器中打开".into()),
             Err(error) => self.notice = Some(format!("无法打开视频：{error}").into()),
         }

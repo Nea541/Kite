@@ -4077,7 +4077,7 @@ impl KiteApp {
                     failures.push(error);
                 }
                 for path in external {
-                    if let Err(error) = open::that(&path) {
+                    if let Err(error) = kite_core::fs::open_file(&path) {
                         failures.push(format!("无法使用系统程序打开 {}：{error}", path.display()));
                     }
                 }
@@ -6697,7 +6697,6 @@ impl KiteApp {
                     .item(
                         PopupMenuItem::new("打开 Git 客户端")
                             .icon(IconName::GitBranch)
-                            .disabled(!git_available)
                             .action(Box::new(OpenGitClient)),
                     )
                     .item(
@@ -6731,9 +6730,12 @@ impl KiteApp {
                     .ghost()
                     .compact()
                     .icon(IconName::GitBranch)
-                    .tooltip("Git 客户端")
+                    .tooltip(if git_available {
+                        "Git 客户端"
+                    } else {
+                        "Git 客户端 · 选择仓库"
+                    })
                     .accessibility_label("Git 客户端")
-                    .disabled(!git_available)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         let path = this.current_dir.clone();
                         this.open_git_client_at_path(path, window, cx);
@@ -7004,9 +7006,14 @@ impl KiteApp {
     ) {
         self.error = None;
         self.notice = None;
-        let result = crate::git_workspace::GitWorkspace::repository_root_for(&path)
-            .and_then(|root| crate::git_client_window::open_git_client_window(root, window, cx));
-        match result {
+        match crate::git_workspace::GitWorkspace::repository_root_for(&path) {
+            Ok(root) => self.open_git_client_root(root, window, cx),
+            Err(_) => self.pick_git_repository(window, cx),
+        }
+    }
+
+    fn open_git_client_root(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        match crate::git_client_window::open_git_client_window(root, window, cx) {
             Ok(()) => {
                 self.notice = Some("Git 客户端窗口已打开".into());
             }
@@ -7015,6 +7022,56 @@ impl KiteApp {
             }
         }
         cx.notify();
+    }
+
+    fn pick_git_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择 Git 仓库文件夹".into()),
+        });
+        self.notice = Some("请选择 Git 仓库文件夹…".into());
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let selected = match receiver.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                Ok(Ok(None)) | Err(_) => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.notice = None;
+                        cx.notify();
+                    });
+                    return;
+                }
+                Ok(Err(error)) => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.notice = None;
+                        this.error = Some(format!("无法打开 Git 仓库选择器：{error}").into());
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let Some(path) = selected else {
+                return;
+            };
+            let root = match crate::git_workspace::GitWorkspace::repository_root_for(&path) {
+                Ok(root) => root,
+                Err(_) => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.notice = None;
+                        this.error =
+                            Some(format!("所选文件夹不是 Git 仓库：{}", path.display()).into());
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.open_git_client_root(root, window, cx);
+            });
+        })
+        .detach();
     }
 
     fn open_git_branches_action(
@@ -8378,7 +8435,7 @@ impl KiteApp {
                             let result = if shell_fs::is_shell_namespace_path(&video_path) {
                                 shell_fs::open_item(&video_path)
                             } else {
-                                open::that(&video_path)
+                                kite_core::fs::open_file(&video_path)
                                     .map_err(|error| format!("无法打开视频：{error}"))
                             };
                             match result {
