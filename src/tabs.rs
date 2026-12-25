@@ -14,10 +14,11 @@ use crate::app::{AppLaunchTarget, KiteApp, SharedClipboard, TabRequest};
 use crate::documents_workspace::{
     DocumentsWorkspace, DocumentsWorkspaceEvent, is_documents_workspace_path, open_documents_window,
 };
+use crate::file_operation_window;
 use crate::git_workspace::GitWorkspace;
 use crate::mindmap_window::{is_xmind_path, open_mindmap_window};
 use crate::windows_capability_ui::{
-    self as session, GitClientWindowState as GitClientWindowSessionDto,
+    self as session, FileEntry, GitClientWindowState as GitClientWindowSessionDto,
     SessionState as SessionStateDto, SessionTab as SessionTabDto, WORKBENCH_TAB_DOCUMENTS,
     WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT, WorkbenchTab, WorkbenchTabKind,
     plan_restored_files_tabs,
@@ -87,6 +88,72 @@ struct PaletteCommandSpec {
     shortcut: &'static str,
 }
 
+#[derive(Clone, Debug)]
+struct StagingShelfItem {
+    path: PathBuf,
+    name: String,
+    parent: PathBuf,
+    is_dir: bool,
+    kind_label: String,
+}
+
+impl StagingShelfItem {
+    /// Builds a staging row from the directory entry the user already loaded,
+    /// avoiding a blocking metadata syscall on the UI thread.
+    fn from_selection(entry: &FileEntry) -> Self {
+        let is_dir = entry.is_dir();
+        let parent = entry
+            .path
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .to_path_buf();
+        let kind_label = if is_dir {
+            "文件夹".to_string()
+        } else {
+            let extension = entry.extension.to_uppercase();
+            if extension.is_empty() {
+                "文件".to_string()
+            } else {
+                extension
+            }
+        };
+        Self {
+            path: entry.path.clone(),
+            name: entry.name.clone(),
+            parent,
+            is_dir,
+            kind_label,
+        }
+    }
+}
+
+fn insert_staging_items(
+    existing: &mut Vec<StagingShelfItem>,
+    incoming: Vec<StagingShelfItem>,
+) -> usize {
+    let mut seen = existing
+        .iter()
+        .map(|item| palette_path_key(&item.path))
+        .collect::<HashSet<_>>();
+    let new_items = incoming
+        .into_iter()
+        .filter(|item| seen.insert(palette_path_key(&item.path)))
+        .collect::<Vec<_>>();
+    let added = new_items.len();
+    existing.splice(0..0, new_items);
+    added
+}
+
+fn remove_staging_paths(items: &mut Vec<StagingShelfItem>, paths: &[PathBuf]) -> usize {
+    let removed_keys = paths
+        .iter()
+        .map(|path| palette_path_key(path))
+        .collect::<HashSet<_>>();
+    let before = items.len();
+    items.retain(|item| !removed_keys.contains(&palette_path_key(&item.path)));
+    before - items.len()
+}
+
 pub struct KiteWindow {
     files_tabs: Vec<FilesTabEntry>,
     active_files_index: usize,
@@ -99,6 +166,8 @@ pub struct KiteWindow {
     focus_handle: FocusHandle,
     new_tab_palette: Option<NewTabPalette>,
     _palette_escape_subscription: Subscription,
+    staging_items: Vec<StagingShelfItem>,
+    staging_visible: bool,
     restored_git_client_windows: Vec<GitClientWindowSessionDto>,
     status_message: Option<SharedString>,
     restore_warning: Option<SharedString>,
@@ -202,6 +271,8 @@ impl KiteWindow {
             focus_handle: cx.focus_handle(),
             new_tab_palette: None,
             _palette_escape_subscription: palette_escape_subscription,
+            staging_items: Vec::new(),
+            staging_visible: true,
             restored_git_client_windows,
             status_message: None,
             restore_warning: None,
@@ -359,7 +430,11 @@ impl KiteWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        view.update(cx, |view, _| view.set_embedded_in_window_shell(true));
+        let staging_visible = self.staging_visible;
+        view.update(cx, |view, _| {
+            view.set_embedded_in_window_shell(true);
+            view.set_staging_shelf_visible(staging_visible);
+        });
         let subscription = self.subscribe_files_tab(&view, window, cx);
         let tab_subscription = self.subscribe_files_requests(&view, window, cx);
         let entry = FilesTabEntry {
@@ -588,6 +663,8 @@ impl KiteWindow {
                     TabRequest::Next => this.on_next_tab(&NextTab, window, cx),
                     TabRequest::Previous => this.on_previous_tab(&PreviousTab, window, cx),
                     TabRequest::ToggleVerticalSplit => this.toggle_vertical_split(window, cx),
+                    TabRequest::ToggleStagingShelf => this.toggle_staging_shelf(cx),
+                    TabRequest::StageSelection => this.stage_focused_selection(cx),
                     TabRequest::OpenDocument(path) => {
                         this.open_document_path(path.clone(), window, cx)
                     }
@@ -951,7 +1028,11 @@ impl KiteWindow {
             window,
             cx,
         );
-        split_view.update(cx, |app, _| app.set_split_active(true));
+        let staging_visible = self.staging_visible;
+        split_view.update(cx, |app, _| {
+            app.set_split_active(true);
+            app.set_staging_shelf_visible(staging_visible);
+        });
         split_view.update(cx, |app, cx| app.activate_deferred_startup(window, cx));
         let top_view = entry.view.clone();
         top_view.update(cx, |app, _| app.set_split_active(true));
@@ -1010,6 +1091,441 @@ impl KiteWindow {
         if let Some((tab_index, _)) = self.file_pane_for_entity(tab_entity_id) {
             self.note_split_pane_focus(tab_index, pane, window, cx);
         }
+    }
+
+    fn toggle_staging_shelf(&mut self, cx: &mut Context<Self>) {
+        self.staging_visible = !self.staging_visible;
+        self.sync_staging_shelf_visibility(cx);
+        cx.notify();
+    }
+
+    fn sync_staging_shelf_visibility(&self, cx: &mut Context<Self>) {
+        let visible = self.staging_visible;
+        for entry in &self.files_tabs {
+            entry
+                .view
+                .update(cx, |app, _| app.set_staging_shelf_visible(visible));
+            if let Some(split) = entry.split.as_ref() {
+                split
+                    .view
+                    .update(cx, |app, _| app.set_staging_shelf_visible(visible));
+            }
+        }
+    }
+
+    fn stage_focused_selection(&mut self, cx: &mut Context<Self>) {
+        let selected = self
+            .active_files_view()
+            .map(|view| view.read(cx).selected_entries_for_staging(cx))
+            .unwrap_or_default();
+        if selected.is_empty() {
+            self.status_message = Some("请先选择要加入暂存区的项目".into());
+            self.staging_visible = true;
+            self.sync_staging_shelf_visibility(cx);
+            cx.notify();
+            return;
+        }
+
+        let incoming = selected
+            .iter()
+            .map(StagingShelfItem::from_selection)
+            .collect::<Vec<_>>();
+        let added = insert_staging_items(&mut self.staging_items, incoming);
+        if added == 0 {
+            self.status_message = Some("所选项目已在暂存区中".into());
+            cx.notify();
+            return;
+        }
+        self.staging_visible = true;
+        self.sync_staging_shelf_visibility(cx);
+        self.status_message = Some(format!("已加入暂存区：{added} 项").into());
+        cx.notify();
+    }
+
+    fn remove_staging_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.staging_items.len() {
+            self.staging_items.remove(index);
+            cx.notify();
+        }
+    }
+
+    fn clear_staging_items(&mut self, cx: &mut Context<Self>) {
+        if self.staging_items.is_empty() {
+            return;
+        }
+        self.staging_items.clear();
+        self.status_message = Some("已清空暂存区".into());
+        cx.notify();
+    }
+
+    fn transfer_staged_items(
+        &mut self,
+        move_items: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.staging_items.is_empty() {
+            return;
+        }
+        let Some(destination) = self.active_files_path(cx) else {
+            self.status_message = Some("当前没有可用的目标文件夹".into());
+            cx.notify();
+            return;
+        };
+        let sources = self
+            .staging_items
+            .iter()
+            .map(|item| item.path.clone())
+            .collect::<Vec<_>>();
+        let source_count = sources.len();
+        let progress = if move_items {
+            file_operation_window::move_entries(sources.clone(), destination.clone(), cx)
+        } else {
+            file_operation_window::copy(sources.clone(), destination, cx)
+        };
+        let progress = match progress {
+            Ok(progress) => progress,
+            Err(error) => {
+                self.status_message = Some(
+                    format!(
+                        "无法启动{}：{error}",
+                        if move_items { "移动" } else { "复制" }
+                    )
+                    .into(),
+                );
+                cx.notify();
+                return;
+            }
+        };
+        self.status_message = Some(
+            format!(
+                "正在{} {source_count} 个暂存项目…",
+                if move_items { "移动" } else { "复制" }
+            )
+            .into(),
+        );
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { progress.drive().await })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(view) if view.is_success() => {
+                        if move_items {
+                            remove_staging_paths(&mut this.staging_items, &sources);
+                        }
+                        if let Some(view) = this.active_files_view() {
+                            view.update(cx, |app, cx| {
+                                app.refresh_after_staging(window, cx);
+                            });
+                        }
+                        this.status_message = Some(
+                            format!(
+                                "已{} {source_count} 项",
+                                if move_items { "移动" } else { "复制" }
+                            )
+                            .into(),
+                        );
+                    }
+                    Ok(view) if view.is_cancelled() => {
+                        this.status_message = None;
+                    }
+                    Ok(_) => {
+                        this.status_message = Some("暂存操作未完全完成".into());
+                    }
+                    Err(error) => {
+                        this.status_message = Some(format!("暂存操作失败：{error}").into());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn active_files_inspector_visible(&self, cx: &App) -> bool {
+        self.active_files_view()
+            .is_some_and(|view| view.read(cx).inspector_visible())
+    }
+
+    fn render_inspector_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(view) = self.active_files_view() else {
+            return div().into_any_element();
+        };
+        view.update(cx, |app, cx| app.render_dedicated_inspector(cx))
+    }
+
+    fn render_inspector_column(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let card = self.render_inspector_card(cx);
+        div()
+            .h_full()
+            .w(px(
+                crate::gpui_theme::INSPECTOR_WIDTH + crate::gpui_theme::WORKSPACE_PADDING * 2.
+            ))
+            .flex_shrink_0()
+            .p(px(crate::gpui_theme::WORKSPACE_PADDING))
+            .child(card)
+            .into_any_element()
+    }
+
+    fn render_staging_shelf(&self, sidebar_visible: bool, cx: &mut Context<Self>) -> AnyElement {
+        let foreground = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let hairline = crate::gpui_theme::hairline(cx);
+        let hover = crate::gpui_theme::hover_surface(cx);
+        let control = crate::gpui_theme::control_surface(cx);
+        let count = self.staging_items.len();
+        let add_shortcut = if cfg!(target_os = "macos") {
+            "⇧⌘A"
+        } else {
+            "Ctrl+Shift+A"
+        };
+        let leading = if cfg!(target_os = "macos") && !sidebar_visible {
+            crate::gpui_theme::TRAFFIC_LIGHT_INSET
+        } else {
+            10.
+        };
+        let destination = self
+            .active_files_path(cx)
+            .unwrap_or_else(KiteApp::default_directory);
+        let destination_name = destination
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| destination.display().to_string());
+
+        let header = h_flex()
+            .h(px(TAB_BAR_HEIGHT))
+            .w_full()
+            .flex_shrink_0()
+            .pl(px(leading))
+            .pr(px(8.))
+            .gap(px(6.))
+            .items_center()
+            .border_b_1()
+            .border_color(hairline)
+            .child(Icon::new(IconName::Inbox).size(px(13.)).text_color(muted))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_semibold()
+                    .text_color(foreground)
+                    .child("暂存"),
+            )
+            .child(
+                div()
+                    .h(px(18.))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .bg(control)
+                    .text_size(px(10.))
+                    .font_semibold()
+                    .text_color(muted)
+                    .child(count.to_string()),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("staging-add-selection")
+                    .ghost()
+                    .compact()
+                    .size(px(24.))
+                    .p_0()
+                    .icon(IconName::Plus)
+                    .tooltip(format!("加入当前选择 ({add_shortcut})"))
+                    .accessibility_label("加入当前选择")
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.stage_focused_selection(cx)),
+                    ),
+            )
+            .child(
+                Button::new("staging-hide")
+                    .ghost()
+                    .compact()
+                    .size(px(24.))
+                    .p_0()
+                    .icon(IconName::X)
+                    .tooltip("隐藏暂存栏")
+                    .accessibility_label("隐藏暂存栏")
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_staging_shelf(cx)),
+                    ),
+            );
+
+        let body = if self.staging_items.is_empty() {
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .px(px(18.))
+                .child(
+                    Icon::new(IconName::Inbox)
+                        .size(px(24.))
+                        .text_color(muted.opacity(0.62)),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_medium()
+                        .text_color(muted)
+                        .child("暂无暂存项目"),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .text_center()
+                        .text_color(muted.opacity(0.72))
+                        .child("从文件列表选择项目后，点击 + 加入暂存栏。"),
+                )
+                .into_any_element()
+        } else {
+            let rows = self
+                .staging_items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    h_flex()
+                        .id(("staging-row", index))
+                        .w_full()
+                        .min_h(px(46.))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .gap(px(8.))
+                        .items_center()
+                        .rounded(px(8.))
+                        .hover(move |style| style.bg(hover))
+                        .child(
+                            Icon::new(if item.is_dir {
+                                IconName::Folder
+                            } else {
+                                IconName::File
+                            })
+                            .size(px(15.))
+                            .text_color(muted),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .font_medium()
+                                        .text_color(foreground)
+                                        .child(item.name.clone()),
+                                )
+                                .child(
+                                    div().truncate().text_size(px(9.5)).text_color(muted).child(
+                                        format!("{} · {}", item.kind_label, item.parent.display()),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            Button::new(("staging-remove", index))
+                                .ghost()
+                                .compact()
+                                .size(px(22.))
+                                .p_0()
+                                .icon(IconName::X)
+                                .tooltip("从暂存区移除")
+                                .accessibility_label("从暂存区移除")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.remove_staging_item(index, cx)
+                                })),
+                        )
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>();
+            v_flex()
+                .id("staging-list")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .gap(px(3.))
+                .p(px(6.))
+                .overflow_y_scroll()
+                .children(rows)
+                .into_any_element()
+        };
+
+        let footer = (count > 0).then(|| {
+            v_flex()
+                .w_full()
+                .flex_shrink_0()
+                .gap(px(6.))
+                .p(px(8.))
+                .border_t_1()
+                .border_color(hairline)
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(10.))
+                        .text_color(muted)
+                        .child(format!("目标：{destination_name}")),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(5.))
+                        .child(
+                            Button::new("staging-copy-all")
+                                .compact()
+                                .flex_1()
+                                .icon(IconName::Copy)
+                                .label("复制")
+                                .tooltip("复制全部暂存项目到当前文件夹")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.transfer_staged_items(false, window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("staging-move-all")
+                                .compact()
+                                .flex_1()
+                                .icon(IconName::ArrowRight)
+                                .label("移动")
+                                .tooltip("移动全部暂存项目到当前文件夹")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.transfer_staged_items(true, window, cx)
+                                })),
+                        ),
+                )
+                .child(
+                    Button::new("staging-clear")
+                        .ghost()
+                        .compact()
+                        .w_full()
+                        .icon(IconName::Trash)
+                        .label("清空")
+                        .tooltip("清空暂存栏")
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.clear_staging_items(cx)),
+                        ),
+                )
+                .into_any_element()
+        });
+
+        v_flex()
+            .id("staging-shelf")
+            .w(px(crate::gpui_theme::STAGING_SHELF_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .border_r_1()
+            .border_color(hairline)
+            .bg(crate::gpui_theme::sidebar_surface(cx))
+            .text_color(foreground)
+            .child(header)
+            .child(body)
+            .when_some(footer, |this, footer| this.child(footer))
+            .into_any_element()
     }
 
     fn open_new_tab_palette(
@@ -1197,6 +1713,8 @@ impl KiteWindow {
                 self.open_file_tab(path, window, cx);
             }
             "toggle_vertical_split" => self.toggle_vertical_split(window, cx),
+            "toggle_staging_shelf" => self.toggle_staging_shelf(cx),
+            "add_to_staging" => self.stage_focused_selection(cx),
             "close_tab" => self.on_close_tab(&CloseTab, window, cx),
             _ => {
                 self.focus_active(window, cx);
@@ -1934,11 +2452,15 @@ impl KiteWindow {
             .into_any_element()
     }
 
-    fn render_window_top_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_window_top_bar(
+        &mut self,
+        has_left_column: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let sidebar_visible = self
             .active_files_view()
             .is_some_and(|view| view.read(cx).sidebar_visible());
-        let leading_inset = if sidebar_visible || !cfg!(target_os = "macos") {
+        let leading_inset = if has_left_column || !cfg!(target_os = "macos") {
             8.
         } else {
             crate::gpui_theme::TRAFFIC_LIGHT_INSET
@@ -2185,6 +2707,16 @@ const PALETTE_COMMANDS: &[PaletteCommandSpec] = &[
         id: "toggle_vertical_split",
         label: "切换上下分栏",
         shortcut: "\\",
+    },
+    PaletteCommandSpec {
+        id: "toggle_staging_shelf",
+        label: "显示或隐藏暂存栏",
+        shortcut: "",
+    },
+    PaletteCommandSpec {
+        id: "add_to_staging",
+        label: "将当前选择加入暂存区",
+        shortcut: "Shift+A",
     },
     PaletteCommandSpec {
         id: "close_tab",
@@ -2525,9 +3057,28 @@ impl Focusable for KiteWindow {
 impl Render for KiteWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         kite_core::perf_trace::mark_once("windows.first_window_render");
-        let top_bar = self.render_window_top_bar(cx);
+        let files_mode = self.active_mode == WorkbenchTabKind::Files;
+        let viewport_width = window.viewport_size().width.as_f32();
+        let sidebar_visible = self
+            .active_files_view()
+            .is_some_and(|view| view.read(cx).sidebar_visible());
+        let inspector_visible = files_mode && self.active_files_inspector_visible(cx);
+        let columns = crate::gpui_theme::workspace_columns(
+            viewport_width,
+            sidebar_visible,
+            files_mode && self.staging_visible,
+            inspector_visible,
+        );
+        let staging_column_visible = columns.staging_docked;
+        let inspector_column_visible = columns.inspector_docked;
+        let inspector_overlay_visible = inspector_visible && !inspector_column_visible;
+        let top_bar = self.render_window_top_bar(sidebar_visible || staging_column_visible, cx);
         let status_banner = self.render_window_status_banner(cx);
         let sidebar = self.render_sidebar_element(cx);
+        let staging =
+            staging_column_visible.then(|| self.render_staging_shelf(sidebar_visible, cx));
+        let inspector_column = inspector_column_visible.then(|| self.render_inspector_column(cx));
+        let inspector_overlay = inspector_overlay_visible.then(|| self.render_inspector_card(cx));
         let content = match self.active_mode {
             WorkbenchTabKind::Files => self.render_files_workspace(window, cx),
             WorkbenchTabKind::Git => self.render_git_workspace(cx),
@@ -2558,6 +3109,7 @@ impl Render for KiteWindow {
             .on_action(cx.listener(Self::on_show_git))
             .on_action(cx.listener(Self::on_show_documents))
             .when_some(sidebar, |this, sidebar| this.child(sidebar))
+            .when_some(staging, |this, staging| this.child(staging))
             .child(
                 v_flex()
                     .flex_1()
@@ -2568,18 +3120,31 @@ impl Render for KiteWindow {
                     .child(top_bar)
                     .when_some(status_banner, |this, banner| this.child(banner))
                     .child(content)
+                    .when_some(inspector_overlay, |this, inspector| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .top(px(TAB_BAR_HEIGHT + crate::gpui_theme::WORKSPACE_PADDING))
+                                .right(px(crate::gpui_theme::WORKSPACE_PADDING))
+                                .bottom(px(crate::gpui_theme::WORKSPACE_PADDING))
+                                .w(px(crate::gpui_theme::INSPECTOR_WIDTH))
+                                .child(inspector),
+                        )
+                    })
                     .when(palette_open, |this| this.child(palette)),
             )
+            .when_some(inspector_column, |this, inspector| this.child(inspector))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        GitScopeUpdate, WORKBENCH_TAB_DOCUMENTS, WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT,
-        WorkbenchTabKind, active_after_close, looks_like_palette_path, mode_from_id,
-        next_tab_index, palette_fuzzy_score, palette_mapping_score, previous_tab_index,
-        repository_key, resolve_palette_path, should_refresh_git_scope,
+        GitScopeUpdate, StagingShelfItem, WORKBENCH_TAB_DOCUMENTS, WORKBENCH_TAB_FILES,
+        WORKBENCH_TAB_GIT, WorkbenchTabKind, active_after_close, insert_staging_items,
+        looks_like_palette_path, mode_from_id, next_tab_index, palette_fuzzy_score,
+        palette_mapping_score, previous_tab_index, remove_staging_paths, repository_key,
+        resolve_palette_path, should_refresh_git_scope,
     };
     use std::path::{Path, PathBuf};
 
@@ -2673,5 +3238,56 @@ mod tests {
         if let Some(home) = dirs::home_dir() {
             assert_eq!(resolve_palette_path("~", base), Some(home));
         }
+    }
+
+    fn staging_item(path: &str, name: &str, is_dir: bool) -> StagingShelfItem {
+        let path = PathBuf::from(path);
+        let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        StagingShelfItem {
+            path,
+            name: name.to_string(),
+            parent,
+            is_dir,
+            kind_label: if is_dir { "文件夹" } else { "TXT" }.to_string(),
+        }
+    }
+
+    #[test]
+    fn staging_insert_deduplicates_and_prepends_new_items() {
+        let mut items = vec![staging_item("/repo/a.txt", "a.txt", false)];
+        let added = insert_staging_items(
+            &mut items,
+            vec![
+                staging_item("/repo/b.txt", "b.txt", false),
+                staging_item("/repo/a.txt", "a.txt", false),
+                staging_item("/repo/b.txt", "b.txt", false),
+                staging_item("/repo/docs", "docs", true),
+            ],
+        );
+        assert_eq!(added, 2);
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["b.txt", "docs", "a.txt"]
+        );
+
+        let duplicate =
+            insert_staging_items(&mut items, vec![staging_item("/repo/docs", "docs", true)]);
+        assert_eq!(duplicate, 0);
+        assert_eq!(items.len(), 3);
+    }
+
+    #[test]
+    fn moving_staged_items_removes_only_transferred_paths() {
+        let mut items = vec![
+            staging_item("/repo/a.txt", "a.txt", false),
+            staging_item("/repo/docs", "docs", true),
+        ];
+        let removed = remove_staging_paths(&mut items, &[PathBuf::from("/repo/a.txt")]);
+        assert_eq!(removed, 1);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "docs");
     }
 }

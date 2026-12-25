@@ -76,11 +76,11 @@ const STORAGE_SIDEBAR_ROW_HEIGHT: f32 = 52.;
 const COLUMN_WIDTH: f32 = 274.;
 const COLUMN_STRIP_GAP: f32 = crate::gpui_theme::CONTENT_GAP;
 const COLUMN_STRIP_PADDING: f32 = 0.;
-const WORKSPACE_PADDING: f32 = 6.;
+const WORKSPACE_PADDING: f32 = crate::gpui_theme::WORKSPACE_PADDING;
 const SPLIT_PANE_RADIUS: f32 = 14.;
 const COLUMN_HEADER_HEIGHT: f32 = 39.;
 const COLUMN_SEARCH_HEIGHT: f32 = 40.;
-const INSPECTOR_WIDTH: f32 = 360.;
+const INSPECTOR_WIDTH: f32 = crate::gpui_theme::INSPECTOR_WIDTH;
 const RIGHT_PANE_OVERLAY_BREAKPOINT: f32 = 980.;
 const PREVIEW_LOAD_DEBOUNCE: Duration = Duration::from_millis(45);
 const PREVIEW_TEXT_CHAR_LIMIT: usize = 6_000;
@@ -483,6 +483,8 @@ pub(crate) enum TabRequest {
     Next,
     Previous,
     ToggleVerticalSplit,
+    ToggleStagingShelf,
+    StageSelection,
     OpenDocument(PathBuf),
 }
 
@@ -1266,6 +1268,7 @@ pub struct KiteApp {
     appearance_preference: AppearancePreference,
     embedded_in_window_shell: bool,
     split_active: bool,
+    staging_shelf_visible: bool,
     address_editing: bool,
     search_visible: bool,
     show_preview: bool,
@@ -1595,11 +1598,9 @@ impl KiteApp {
                 .placeholder("输入文件夹或文件路径，按 Enter 打开")
                 .clean_on_escape()
         });
-        let search_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("搜索当前目录")
-                .clean_on_escape()
-        });
+        // Escape is routed through ClearSearchOverlay so it also dismisses an
+        // active search and the compact search toolbar in one keystroke.
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索当前目录"));
         let column_search_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("搜索此分栏")
@@ -1762,6 +1763,7 @@ impl KiteApp {
             appearance_preference: ui_preferences.appearance,
             embedded_in_window_shell: false,
             split_active: false,
+            staging_shelf_visible: true,
             address_editing: false,
             search_visible: false,
             show_preview: ui_preferences.preview_visible,
@@ -1857,6 +1859,26 @@ impl KiteApp {
 
     pub(crate) fn set_split_active(&mut self, active: bool) {
         self.split_active = active;
+    }
+
+    pub(crate) fn set_staging_shelf_visible(&mut self, visible: bool) {
+        self.staging_shelf_visible = visible;
+    }
+
+    pub(crate) fn inspector_visible(&self) -> bool {
+        self.show_preview
+    }
+
+    pub(crate) fn selected_entries_for_staging(&self, cx: &App) -> Vec<FileEntry> {
+        self.selected_entries(cx)
+    }
+
+    pub(crate) fn render_dedicated_inspector(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.render_right_pane(cx)
+    }
+
+    pub(crate) fn refresh_after_staging(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh(window, cx);
     }
 
     pub(crate) fn split_focus_handle(&self) -> FocusHandle {
@@ -2330,7 +2352,7 @@ impl KiteApp {
             KeyBinding::new("secondary-shift-f", OpenGlobalSearch, Some("Kite")),
             KeyBinding::new("secondary-alt-s", OpenCapture, Some("Kite")),
             KeyBinding::new("secondary-shift-g", OpenGitClient, Some("Kite")),
-            KeyBinding::new("secondary-shift-a", OpenAgentReview, Some("Kite")),
+            KeyBinding::new("secondary-shift-a", AddSelectionToStaging, Some("Kite")),
             KeyBinding::new("tab", AgentPromptFocusNext, Some("AgentPrompt > Input")),
             KeyBinding::new(
                 "shift-tab",
@@ -6680,6 +6702,46 @@ impl KiteApp {
         let loading = self.loading;
         let preview_visible = self.show_preview;
         let split_active = self.split_active;
+        let staging_shelf_visible = self.staging_shelf_visible;
+        let embedded_in_window_shell = self.embedded_in_window_shell;
+        let viewport_width = window.viewport_size().width.as_f32();
+        let toolbar_width = if embedded_in_window_shell {
+            crate::gpui_theme::workspace_columns(
+                viewport_width,
+                self.show_sidebar,
+                self.staging_shelf_visible,
+                self.show_preview,
+            )
+            .workspace_width
+        } else {
+            let sidebar_width = if self.show_sidebar {
+                crate::gpui_theme::SIDEBAR_WIDTH
+            } else {
+                0.
+            };
+            (viewport_width - sidebar_width).max(0.)
+        };
+        let density = crate::gpui_theme::toolbar_density(toolbar_width);
+        let full = density == crate::gpui_theme::ToolbarDensity::Full;
+        let comfortable = density == crate::gpui_theme::ToolbarDensity::Comfortable;
+        let minimal = density == crate::gpui_theme::ToolbarDensity::Minimal;
+        let compact_spacing = !full;
+        let show_favorite = full;
+        let show_split_toggle = full || comfortable;
+        let narrow = matches!(
+            density,
+            crate::gpui_theme::ToolbarDensity::Narrow | crate::gpui_theme::ToolbarDensity::Minimal
+        );
+        let show_open_label = !narrow;
+        let search_collapsed = narrow;
+        let search_mode = search_collapsed && self.search_visible;
+        let search_width = match density {
+            crate::gpui_theme::ToolbarDensity::Full => 240.,
+            crate::gpui_theme::ToolbarDensity::Comfortable => 180.,
+            crate::gpui_theme::ToolbarDensity::Compact => 116.,
+            crate::gpui_theme::ToolbarDensity::Narrow
+            | crate::gpui_theme::ToolbarDensity::Minimal => 0.,
+        };
         let search_focused = self
             .search_input
             .read(cx)
@@ -6702,6 +6764,7 @@ impl KiteApp {
                 Button::new("nav-back")
                     .ghost()
                     .compact()
+                    .when(minimal, |this| this.size(px(26.)))
                     .icon(IconName::ChevronLeft)
                     .tooltip("返回 (Alt+←)")
                     .disabled(!can_back)
@@ -6711,6 +6774,7 @@ impl KiteApp {
                 Button::new("nav-forward")
                     .ghost()
                     .compact()
+                    .when(minimal, |this| this.size(px(26.)))
                     .icon(IconName::ChevronRight)
                     .tooltip("前进 (Alt+→)")
                     .disabled(!can_forward)
@@ -6721,6 +6785,7 @@ impl KiteApp {
                 Button::new("nav-up")
                     .ghost()
                     .compact()
+                    .when(minimal, |this| this.size(px(26.)))
                     .icon(IconName::ArrowUp)
                     .tooltip("上一级 (Alt+↑)")
                     .disabled(!can_up)
@@ -6730,18 +6795,24 @@ impl KiteApp {
                 Button::new("refresh")
                     .ghost()
                     .compact()
+                    .when(minimal, |this| this.size(px(26.)))
                     .icon(IconName::RotateCw)
                     .tooltip("刷新 (Ctrl+R)")
                     .on_click(cx.listener(Self::refresh_clicked)),
             );
 
-        let open_menu = Button::new("toolbar-open")
+        let mut open_menu = Button::new("toolbar-open")
             .ghost()
             .compact()
-            .icon(IconName::FolderOpen)
-            .label("打开")
+            .when(minimal, |this| this.size(px(26.)))
+            .icon(IconName::FolderOpen);
+        if show_open_label {
+            open_menu = open_menu.label("打开");
+        }
+        let open_menu = open_menu
             .dropdown_caret(true)
             .tooltip("打开文件、工具或 Agent")
+            .accessibility_label("打开")
             .dropdown_menu(move |menu, _, _| {
                 menu.min_w(px(240.))
                     .label("打开")
@@ -6802,6 +6873,7 @@ impl KiteApp {
                 Button::new("toolbar-git-client")
                     .ghost()
                     .compact()
+                    .when(minimal, |this| this.size(px(26.)))
                     .icon(IconName::GitBranch)
                     .tooltip(if git_available {
                         "Git 客户端"
@@ -6818,6 +6890,7 @@ impl KiteApp {
                 Button::new("toolbar-documents-window")
                     .ghost()
                     .compact()
+                    .when(minimal, |this| this.size(px(26.)))
                     .icon(IconName::FileText)
                     .tooltip("Documents")
                     .accessibility_label("Documents")
@@ -6827,6 +6900,7 @@ impl KiteApp {
                 Button::new("toolbar-agent-window")
                     .ghost()
                     .compact()
+                    .when(minimal, |this| this.size(px(26.)))
                     .icon(IconName::Sparkles)
                     .tooltip("Agent")
                     .accessibility_label("Agent")
@@ -6841,29 +6915,32 @@ impl KiteApp {
             .rounded(px(9.))
             .bg(control_surface)
             .child(open_menu)
+            .when(show_favorite, |this| {
+                this.child(div().w(px(0.5)).h(px(15.)).bg(hairline)).child(
+                    Button::new("favorite-current-directory")
+                        .ghost()
+                        .compact()
+                        .icon(if current_favorite {
+                            IconName::StarMinus
+                        } else {
+                            IconName::StarPlus
+                        })
+                        .tooltip(if current_favorite {
+                            "取消收藏当前文件夹"
+                        } else {
+                            "收藏当前文件夹"
+                        })
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            this.toggle_current_favorite(cx)
+                        })),
+                )
+            })
             .child(div().w(px(0.5)).h(px(15.)).bg(hairline))
-            .child(
-                Button::new("favorite-current-directory")
-                    .ghost()
-                    .compact()
-                    .icon(if current_favorite {
-                        IconName::StarMinus
-                    } else {
-                        IconName::StarPlus
-                    })
-                    .tooltip(if current_favorite {
-                        "取消收藏当前文件夹"
-                    } else {
-                        "收藏当前文件夹"
-                    })
-                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                        this.toggle_current_favorite(cx)
-                    })),
-            )
             .child(
                 Button::new("toggle-preview")
                     .ghost()
                     .compact()
+                    .when(minimal, |this| this.size(px(26.)))
                     .icon(if preview_visible {
                         IconName::PanelRightClose
                     } else {
@@ -6882,7 +6959,7 @@ impl KiteApp {
                         cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_preview(cx)),
                     ),
             )
-            .when(self.embedded_in_window_shell, |this| {
+            .when(embedded_in_window_shell && show_split_toggle, |this| {
                 this.child(
                     Button::new("toggle-vertical-split")
                         .ghost()
@@ -6910,15 +6987,51 @@ impl KiteApp {
                             this.request_tab(TabRequest::ToggleVerticalSplit, cx);
                         })),
                 )
+            })
+            .when(embedded_in_window_shell, |this| {
+                this.child(
+                    Button::new("toggle-staging-shelf")
+                        .ghost()
+                        .compact()
+                        .when(minimal, |this| this.size(px(26.)))
+                        .icon(IconName::Inbox)
+                        .tooltip(if staging_shelf_visible {
+                            "隐藏暂存栏"
+                        } else {
+                            "显示暂存栏"
+                        })
+                        .accessibility_label(if staging_shelf_visible {
+                            "隐藏暂存栏"
+                        } else {
+                            "显示暂存栏"
+                        })
+                        .selected(staging_shelf_visible)
+                        .when(staging_shelf_visible, move |this| {
+                            this.bg(selected_surface).text_color(selected_foreground)
+                        })
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            this.request_tab(TabRequest::ToggleStagingShelf, cx);
+                        })),
+                )
             });
 
+        let favorite_menu_app = cx.entity();
+        let preview_menu_app = cx.entity();
+        let split_menu_app = cx.entity();
+        let staging_menu_app = cx.entity();
         let more_menu = Button::new("toolbar-more")
             .ghost()
             .compact()
+            .when(minimal, |this| this.size(px(26.)))
             .icon(IconName::Ellipsis)
             .tooltip("更多文件操作")
             .dropdown_menu(move |menu, _, _| {
-                menu.min_w(px(220.))
+                let favorite_app = favorite_menu_app.clone();
+                let preview_app = preview_menu_app.clone();
+                let split_app = split_menu_app.clone();
+                let staging_app = staging_menu_app.clone();
+                let mut menu = menu
+                    .min_w(px(240.))
                     .label("文件操作")
                     .separator()
                     .item(
@@ -6946,12 +7059,82 @@ impl KiteApp {
                             .action(Box::new(CreateFolder)),
                     )
                     .item(
+                        PopupMenuItem::new("加入暂存区")
+                            .icon(IconName::FolderInput)
+                            .disabled(!has_selection)
+                            .action(Box::new(AddSelectionToStaging)),
+                    )
+                    .item(
                         PopupMenuItem::new("转换为 Mindmap")
                             .icon(IconName::FilePen)
                             .disabled(!has_selection)
                             .action(Box::new(ConvertDocumentToMindmap)),
                     )
                     .separator()
+                    .item(
+                        PopupMenuItem::new(if current_favorite {
+                            "取消收藏当前文件夹"
+                        } else {
+                            "收藏当前文件夹"
+                        })
+                        .icon(if current_favorite {
+                            IconName::StarMinus
+                        } else {
+                            IconName::StarPlus
+                        })
+                        .on_click(move |_, _, cx| {
+                            favorite_app.update(cx, |this, cx| this.toggle_current_favorite(cx));
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new(if preview_visible {
+                            "隐藏检查器"
+                        } else {
+                            "显示检查器"
+                        })
+                        .icon(if preview_visible {
+                            IconName::PanelRightClose
+                        } else {
+                            IconName::PanelRightOpen
+                        })
+                        .on_click(move |_, _, cx| {
+                            preview_app.update(cx, |this, cx| this.toggle_preview(cx));
+                        }),
+                    );
+                if embedded_in_window_shell {
+                    menu = menu
+                        .item(
+                            PopupMenuItem::new(if split_active {
+                                "关闭上下分栏"
+                            } else {
+                                "上下分栏"
+                            })
+                            .icon(if split_active {
+                                IconName::PanelBottomClose
+                            } else {
+                                IconName::PanelBottomOpen
+                            })
+                            .on_click(move |_, _, cx| {
+                                split_app.update(cx, |this, cx| {
+                                    this.request_tab(TabRequest::ToggleVerticalSplit, cx);
+                                });
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::new(if staging_shelf_visible {
+                                "隐藏暂存栏"
+                            } else {
+                                "显示暂存栏"
+                            })
+                            .icon(IconName::Inbox)
+                            .on_click(move |_, _, cx| {
+                                staging_app.update(cx, |this, cx| {
+                                    this.request_tab(TabRequest::ToggleStagingShelf, cx);
+                                });
+                            }),
+                        );
+                }
+                menu.separator()
                     .item(
                         PopupMenuItem::new("列表视图")
                             .icon(IconName::List)
@@ -6975,12 +7158,15 @@ impl KiteApp {
                     )
             });
 
-        let search_input = Input::new(&self.search_input)
+        let mut search_input = Input::new(&self.search_input)
             .aria_label("搜索当前目录")
             .prefix(Icon::new(IconName::Search).size(px(14.)))
             .cleanable(true)
-            .small()
-            .w(px(240.))
+            .small();
+        if !search_collapsed {
+            search_input = search_input.w(px(search_width));
+        }
+        let search_input = search_input
             .rounded(px(9.))
             .bg(if search_focused {
                 crate::gpui_theme::search_active_surface(cx)
@@ -6993,12 +7179,46 @@ impl KiteApp {
                 crate::gpui_theme::search_border(cx)
             });
 
+        if search_mode {
+            return h_flex()
+                .h(px(crate::gpui_theme::TOOLBAR_HEIGHT))
+                .w_full()
+                .flex_shrink_0()
+                .px(px(if minimal { 6. } else { 8. }))
+                .gap(px(6.))
+                .items_center()
+                .bg(crate::gpui_theme::chrome_surface(cx))
+                .border_b_1()
+                .border_color(hairline)
+                .child(
+                    Button::new("toolbar-search-back")
+                        .ghost()
+                        .compact()
+                        .size(px(28.))
+                        .p_0()
+                        .icon(IconName::ChevronLeft)
+                        .tooltip("返回工具栏")
+                        .accessibility_label("返回工具栏")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.clear_search_or_modal(window, cx)
+                        })),
+                )
+                .child(search_input.flex_1())
+                .into_any_element();
+        }
+
         h_flex()
             .h(px(crate::gpui_theme::TOOLBAR_HEIGHT))
             .w_full()
             .flex_shrink_0()
-            .px(px(10.))
-            .gap(px(8.))
+            .px(px(if compact_spacing { 8. } else { 10. }))
+            .gap(px(if minimal {
+                4.
+            } else if compact_spacing {
+                6.
+            } else {
+                8.
+            }))
             .items_center()
             .bg(crate::gpui_theme::chrome_surface(cx))
             .border_b_1()
@@ -7015,7 +7235,23 @@ impl KiteApp {
                     .hover(move |style| style.bg(hover_surface))
                     .child(more_menu),
             )
-            .child(search_input)
+            .child(if search_collapsed {
+                Button::new("toolbar-search-toggle")
+                    .ghost()
+                    .compact()
+                    .when(minimal, |this| this.size(px(26.)))
+                    .icon(IconName::Search)
+                    .tooltip("搜索当前目录")
+                    .accessibility_label("搜索当前目录")
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.focus_search(window, cx)
+                        }),
+                    )
+                    .into_any_element()
+            } else {
+                search_input.into_any_element()
+            })
             .into_any_element()
     }
 
@@ -12988,7 +13224,8 @@ impl EventEmitter<TabRequest> for KiteApp {}
 impl Render for KiteApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let include_sidebar = !self.embedded_in_window_shell;
-        self.render_workspace_shell(window, cx, include_sidebar)
+        let include_inspector = !self.embedded_in_window_shell;
+        self.render_workspace_shell(window, cx, include_sidebar, include_inspector)
     }
 }
 
@@ -13026,6 +13263,7 @@ impl KiteApp {
         window: &mut Window,
         cx: &mut Context<Self>,
         include_sidebar: bool,
+        include_inspector: bool,
     ) -> AnyElement {
         if !self.loading {
             kite_core::perf_trace::mark_once("windows.first_content_render");
@@ -13131,7 +13369,8 @@ impl KiteApp {
 
         let show_sidebar = self.show_sidebar;
         let sidebar = (include_sidebar && show_sidebar).then(|| self.render_sidebar(cx));
-        let content_view = self.render_workspace_content(window, cx, column_mode);
+        let content_view =
+            self.render_workspace_content(window, cx, column_mode, include_inspector);
         let workspace_content = {
             v_flex()
                 .flex_1()
@@ -13337,6 +13576,7 @@ impl KiteApp {
         window: &mut Window,
         cx: &mut Context<Self>,
         column_mode: bool,
+        include_inspector: bool,
     ) -> AnyElement {
         let main_view = if column_mode {
             self.render_columns(window, cx)
@@ -13368,6 +13608,9 @@ impl KiteApp {
                 )
                 .into_any_element()
         };
+        if !include_inspector {
+            return div().size_full().child(main_view).into_any_element();
+        }
         let overlay_right_pane = window.viewport_size().width < px(RIGHT_PANE_OVERLAY_BREAKPOINT)
             || (self.split_active && window.viewport_size().width < px(1680.));
         let right_pane_width = INSPECTOR_WIDTH;
@@ -13411,7 +13654,7 @@ impl KiteApp {
         let loading = self.loading;
         let column_mode = self.view_mode == ViewMode::Columns && self.active_search.is_none();
         let banners = self.render_workspace_banners(cx);
-        let content_view = self.render_workspace_content(window, cx, column_mode);
+        let content_view = self.render_workspace_content(window, cx, column_mode, false);
         let pane_content = v_flex()
             .flex_1()
             .h_full()
@@ -13672,6 +13915,9 @@ impl KiteApp {
             .on_action(cx.listener(|this, _: &NewTab, _, cx| this.request_tab(TabRequest::New, cx)))
             .on_action(cx.listener(|this, _: &ToggleVerticalSplit, _, cx| {
                 this.request_tab(TabRequest::ToggleVerticalSplit, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AddSelectionToStaging, _, cx| {
+                this.request_tab(TabRequest::StageSelection, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &CloseTab, _, cx| this.request_tab(TabRequest::Close, cx)),

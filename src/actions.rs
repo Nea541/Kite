@@ -46,6 +46,7 @@ actions!(
         TogglePathBar,
         NewTab,
         ToggleVerticalSplit,
+        AddSelectionToStaging,
         CloseTab,
         NextTab,
         PreviousTab,

@@ -12,12 +12,82 @@ use gpui_kit::*;
 pub(crate) const SIDEBAR_WIDTH: f32 = 218.;
 pub(crate) const CONTENT_GAP: f32 = 5.;
 pub(crate) const PANEL_RADIUS: f32 = 14.;
+pub(crate) const WORKSPACE_PADDING: f32 = 6.;
+pub(crate) const STAGING_SHELF_WIDTH: f32 = 204.;
+pub(crate) const INSPECTOR_WIDTH: f32 = 360.;
+pub(crate) const MIN_WORKSPACE_COLUMN_WIDTH: f32 = 460.;
 pub(crate) const WINDOW_TOP_BAR_HEIGHT: f32 = 36.;
 pub(crate) const TOOLBAR_HEIGHT: f32 = 40.;
 pub(crate) const TOOLBAR_CONTROL_HEIGHT: f32 = 34.;
 pub(crate) const PATH_BAR_HEIGHT: f32 = 30.;
 pub(crate) const STATUS_BAR_HEIGHT: f32 = 24.;
 pub(crate) const TRAFFIC_LIGHT_INSET: f32 = 76.;
+
+/// Resolves how the full-height workspace columns share the window width.
+///
+/// The sidebar, staging shelf, and inspector are sibling columns owned by the
+/// window shell. Staging always honours the user's request; the inspector
+/// keeps its dedicated column whenever the remaining workspace stays usable
+/// and otherwise falls back to an overlay so the file browser is never
+/// squeezed to a sliver.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WorkspaceColumns {
+    pub staging_docked: bool,
+    pub inspector_docked: bool,
+    pub workspace_width: f32,
+}
+
+pub(crate) fn workspace_columns(
+    viewport_width: f32,
+    sidebar_visible: bool,
+    staging_requested: bool,
+    inspector_requested: bool,
+) -> WorkspaceColumns {
+    let mut width = viewport_width.max(0.);
+    if sidebar_visible {
+        width = (width - SIDEBAR_WIDTH).max(0.);
+    }
+    let staging_docked = staging_requested;
+    if staging_docked {
+        width = (width - STAGING_SHELF_WIDTH).max(0.);
+    }
+    let inspector_total = INSPECTOR_WIDTH + WORKSPACE_PADDING * 2.;
+    let inspector_docked =
+        inspector_requested && width - inspector_total >= MIN_WORKSPACE_COLUMN_WIDTH;
+    if inspector_docked {
+        width = (width - inspector_total).max(0.);
+    }
+    WorkspaceColumns {
+        staging_docked,
+        inspector_docked,
+        workspace_width: width,
+    }
+}
+
+/// Toolbar density tiers keep every command reachable while the main
+/// workspace shares its width with the sidebar, staging shelf, and inspector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToolbarDensity {
+    Full,
+    Comfortable,
+    Compact,
+    Narrow,
+    Minimal,
+}
+
+pub(crate) fn toolbar_density(available_width: f32) -> ToolbarDensity {
+    if available_width >= 860. {
+        ToolbarDensity::Full
+    } else if available_width >= 720. {
+        ToolbarDensity::Comfortable
+    } else if available_width >= 600. {
+        ToolbarDensity::Compact
+    } else if available_width >= 480. {
+        ToolbarDensity::Narrow
+    } else {
+        ToolbarDensity::Minimal
+    }
+}
 
 pub(crate) fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     let dark = matches!(mode, ThemeMode::Dark);
@@ -269,5 +339,50 @@ pub(crate) fn folder_icon_color(cx: &App) -> Hsla {
         rgb(0x64AEFF).into()
     } else {
         rgb(0x2F8CF6).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ToolbarDensity, toolbar_density, workspace_columns};
+
+    #[test]
+    fn workspace_columns_dock_staging_and_inspector_at_default_width() {
+        let columns = workspace_columns(1320., true, true, true);
+        assert!(columns.staging_docked);
+        assert!(columns.inspector_docked);
+        assert!((columns.workspace_width - 526.).abs() < 0.01);
+    }
+
+    #[test]
+    fn workspace_columns_overlay_inspector_before_squeezing_workspace() {
+        let columns = workspace_columns(1200., true, true, true);
+        assert!(columns.staging_docked);
+        assert!(!columns.inspector_docked);
+        assert!((columns.workspace_width - 778.).abs() < 0.01);
+
+        let without_sidebar = workspace_columns(1320., false, true, true);
+        assert!(without_sidebar.inspector_docked);
+        assert!((without_sidebar.workspace_width - 744.).abs() < 0.01);
+    }
+
+    #[test]
+    fn workspace_columns_keep_staging_column_when_requested() {
+        let columns = workspace_columns(980., true, true, false);
+        assert!(columns.staging_docked);
+        assert!(!columns.inspector_docked);
+        assert!((columns.workspace_width - 558.).abs() < 0.01);
+    }
+
+    #[test]
+    fn toolbar_density_steps_down_with_available_width() {
+        assert_eq!(toolbar_density(860.), ToolbarDensity::Full);
+        assert_eq!(toolbar_density(859.), ToolbarDensity::Comfortable);
+        assert_eq!(toolbar_density(720.), ToolbarDensity::Comfortable);
+        assert_eq!(toolbar_density(719.), ToolbarDensity::Compact);
+        assert_eq!(toolbar_density(600.), ToolbarDensity::Compact);
+        assert_eq!(toolbar_density(599.), ToolbarDensity::Narrow);
+        assert_eq!(toolbar_density(480.), ToolbarDensity::Narrow);
+        assert_eq!(toolbar_density(479.), ToolbarDensity::Minimal);
     }
 }
