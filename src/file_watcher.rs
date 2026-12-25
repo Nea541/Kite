@@ -113,6 +113,11 @@ impl CoalescerShared {
     }
 
     fn invoke(&self, paths: Vec<PathBuf>) {
+        // Invalidate typed caches once per coalesced batch instead of once per raw OS event.
+        crate::fs::invalidate_directory_cache_for_paths(&paths);
+        for path in &paths {
+            crate::vcs::invalidate_vcs_cache_for_path(path);
+        }
         let mut callback = self
             .callback
             .lock()

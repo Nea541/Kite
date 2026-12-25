@@ -5,8 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -32,6 +32,7 @@ use kite_core::core_api::{
     MindmapSceneDto, MindmapSheetSummaryDto,
 };
 pub use kite_core::devices::{DeviceSnapshot, PortableDevice, StorageVolume, VolumeKind};
+pub use kite_core::directory_view::load_directory_view;
 pub use kite_core::document::{
     EditorRegistry, PROVIDER_IMAGE, PROVIDER_MARKDOWN, PROVIDER_TEXT, PROVIDER_VIDEO,
     PROVIDER_XMIND,
@@ -532,76 +533,8 @@ pub struct ToolDefinitionView {
     pub executable_identity: Option<String>,
 }
 
-fn core_vcs_status(code: &str) -> Option<FileVcsStatus> {
-    match code {
-        "M" => Some(FileVcsStatus::Modified),
-        "A" => Some(FileVcsStatus::Added),
-        "D" => Some(FileVcsStatus::Deleted),
-        "R" => Some(FileVcsStatus::Renamed),
-        "?" => Some(FileVcsStatus::Untracked),
-        "!" => Some(FileVcsStatus::Ignored),
-        "C" => Some(FileVcsStatus::Conflicted),
-        "P" => Some(FileVcsStatus::PropertyModified),
-        "X" => Some(FileVcsStatus::External),
-        _ => None,
-    }
-}
-
-fn file_entry_from_capability(value: &Value) -> Option<FileEntry> {
-    let path = PathBuf::from(json_string(value, "path")?);
-    let is_dir = value.get("is_dir").and_then(Value::as_bool)?;
-    let modified = value
-        .get("modified_unix_ms")
-        .and_then(Value::as_u64)
-        .and_then(|value| UNIX_EPOCH.checked_add(Duration::from_millis(value)));
-    Some(FileEntry {
-        name: json_string(value, "name")?,
-        kind: if is_dir {
-            EntryKind::Directory
-        } else {
-            EntryKind::File
-        },
-        size: value.get("size").and_then(Value::as_u64).unwrap_or(0),
-        modified,
-        extension: json_string(value, "extension").unwrap_or_default(),
-        git_status: value
-            .get("git_status")
-            .and_then(Value::as_str)
-            .and_then(core_vcs_status),
-        svn_status: value
-            .get("svn_status")
-            .and_then(Value::as_str)
-            .and_then(core_vcs_status),
-        path,
-    })
-}
-
 pub fn list_directory(path: &Path, sort: SortSpec) -> Result<DirectorySnapshot, String> {
-    let sort_by = match sort.key {
-        SortKey::Modified => "modified",
-        SortKey::Kind => "kind",
-        SortKey::Size => "size",
-        SortKey::Name | SortKey::Vcs => "name",
-    };
-    let data = read(CoreRequest::FilesList {
-        path: Some(path.to_string_lossy().into_owned()),
-        sort_by: Some(sort_by.to_string()),
-        ascending: Some(sort.ascending),
-    })?;
-    let entries = data
-        .get("entries")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(file_entry_from_capability)
-        .collect::<Vec<_>>();
-    Ok(DirectorySnapshot {
-        path: PathBuf::from(
-            json_string(&data, "path").unwrap_or_else(|| path.display().to_string()),
-        ),
-        entries,
-        skipped: data.get("skipped").and_then(Value::as_u64).unwrap_or(1) as usize,
-    })
+    load_directory_view(path, sort).map(Arc::unwrap_or_clone)
 }
 
 pub fn search_directory_view(
@@ -4016,6 +3949,7 @@ pub struct VcsStatusSnapshot {
     svn_available: bool,
     git: Vec<(PathBuf, FileVcsStatus)>,
     svn: Vec<(PathBuf, FileVcsStatus)>,
+    revision: u64,
 }
 
 impl VcsStatusSnapshot {
@@ -4025,6 +3959,10 @@ impl VcsStatusSnapshot {
 
     pub fn svn_available(&self) -> bool {
         self.svn_available
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 }
 
@@ -4044,125 +3982,15 @@ fn vcs_status_from_core(value: &str) -> Option<FileVcsStatus> {
     }
 }
 
-fn push_core_status(
-    statuses: &mut Vec<(PathBuf, FileVcsStatus)>,
-    root: &Path,
-    path: &str,
-    status: &str,
-) {
-    let Some(status) = vcs_status_from_core(status) else {
-        return;
-    };
-    let path = PathBuf::from(path);
-    let path = if path.is_absolute() {
-        path
-    } else {
-        root.join(path)
-    };
-    statuses.push((path, status));
-}
-
 pub fn load_vcs_status_snapshot(view_root: &Path) -> VcsStatusSnapshot {
-    let status_root = view_root.to_string_lossy().into_owned();
-    let mut snapshot = VcsStatusSnapshot::default();
-    match read_vcs_core_request(CoreRequest::GitStatus {
-        schema_version: Some(1),
-        repository: status_root.clone(),
-        scope: None,
-        include_ignored: Some(true),
-        include_untracked: Some(true),
-        include_gitlinks: Some(true),
-    }) {
-        Ok(data) => {
-            snapshot.git_available = true;
-            let root = data
-                .get("repository")
-                .and_then(|repository| json_string(repository, "work_tree"))
-                .map(PathBuf::from)
-                .unwrap_or_else(|| view_root.to_path_buf());
-            for group in ["staged", "unstaged", "untracked", "ignored", "conflicted"] {
-                for entry in data
-                    .get("changes")
-                    .and_then(|changes| changes.get(group))
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let Some(path) = json_string(entry, "path") else {
-                        continue;
-                    };
-                    let core_status = json_string(entry, "status");
-                    let status = if group == "untracked" {
-                        "untracked"
-                    } else if group == "ignored" {
-                        "ignored"
-                    } else if group == "conflicted" {
-                        "conflicted"
-                    } else {
-                        core_status.as_deref().unwrap_or("modified")
-                    };
-                    push_core_status(&mut snapshot.git, &root, &path, status);
-                }
-            }
-        }
-        Err(error)
-            if matches!(
-                error.code.as_str(),
-                "vcs_not_repository" | "vcs_executable_not_found"
-            ) => {}
-        Err(_) => snapshot.git_available = true,
+    let snapshot = kite_core::vcs::load_vcs_snapshot(view_root);
+    VcsStatusSnapshot {
+        git_available: snapshot.git_available(),
+        svn_available: snapshot.svn_available(),
+        git: snapshot.git_status_entries().collect(),
+        svn: snapshot.svn_status_entries().collect(),
+        revision: snapshot.revision(),
     }
-    match read_vcs_core_request(CoreRequest::SvnStatus {
-        schema_version: Some(1),
-        repository: status_root,
-        scope: None,
-        include_unversioned: Some(true),
-        include_ignored: Some(true),
-        include_externals: Some(false),
-    }) {
-        Ok(data) => {
-            snapshot.svn_available = true;
-            let root = data
-                .get("working_copy")
-                .and_then(|working_copy| json_string(working_copy, "root"))
-                .map(PathBuf::from)
-                .unwrap_or_else(|| view_root.to_path_buf());
-            for entry in data
-                .get("changes")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let Some(path) = json_string(entry, "path") else {
-                    continue;
-                };
-                let core_status = json_string(entry, "item_status");
-                let status = if entry
-                    .get("conflicted")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-                {
-                    "conflicted"
-                } else if entry
-                    .get("property_status")
-                    .and_then(Value::as_str)
-                    .is_some_and(|status| status == "modified")
-                {
-                    "property_modified"
-                } else {
-                    core_status.as_deref().unwrap_or("modified")
-                };
-                push_core_status(&mut snapshot.svn, &root, &path, status);
-            }
-        }
-        Err(error)
-            if matches!(
-                error.code.as_str(),
-                "vcs_not_repository" | "vcs_executable_not_found"
-            ) => {}
-        Err(_) => snapshot.svn_available = true,
-    }
-    snapshot
 }
 
 fn status_key(path: &Path) -> String {

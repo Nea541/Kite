@@ -5,7 +5,7 @@ use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_channel::oneshot;
@@ -525,8 +525,12 @@ pub(crate) fn load_directory(path: &Path, sort: SortSpec) -> Result<DirectorySna
     sort_entries(&mut entries, sort);
     Ok(DirectorySnapshot {
         path: path.to_path_buf(),
-        entries,
+        entries: Arc::new(entries),
         skipped,
+        revision: 0,
+        vcs_revision: 0,
+        git_available: false,
+        svn_available: false,
     })
 }
 

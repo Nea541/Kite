@@ -59,7 +59,7 @@ use crate::document_capability::{DocumentCapability, UntitledDocumentRequest};
 use crate::favorites::{add_favorite_at, favorites_path, load_favorites_at, remove_favorite_at};
 use crate::files_capability::FilesOperationRegistry;
 use crate::fs::{
-    EntryKind, SortKey, SortSpec, create_file, create_folder, load_directory, open_file,
+    EntryKind, SortKey, SortSpec, create_file, create_folder, load_directory_cached, open_file,
     validate_name,
 };
 use crate::search_capability::{SearchFiltersRequest, SearchOperationRegistry, SearchScopeRequest};
@@ -4125,24 +4125,23 @@ impl CoreApi {
             ascending: optional_bool(arguments, "ascending")?.unwrap_or(true),
         };
         let include_vcs = optional_bool(arguments, "include_vcs")?.unwrap_or(true);
-        let snapshot =
-            load_directory(&path, sort).map_err(|error| CoreError::new("files_list", error))?;
-        let vcs = if include_vcs {
-            crate::vcs::load_vcs_snapshot(&snapshot.path)
+        let snapshot = if include_vcs {
+            crate::directory_view::load_directory_view(&path, sort)
         } else {
-            crate::vcs::VcsSnapshot::default()
-        };
-        let mut entries = snapshot.entries;
-        if include_vcs {
-            crate::vcs::apply_statuses(&mut entries, &snapshot.path, &vcs);
+            load_directory_cached(&path, sort)
         }
-        let entries = entries.iter().map(file_entry_value).collect::<Vec<_>>();
+        .map_err(|error| CoreError::new("files_list", error))?;
+        let entries = snapshot
+            .entries
+            .iter()
+            .map(file_entry_value)
+            .collect::<Vec<_>>();
         Ok(json!({
             "path": snapshot.path,
             "entries": entries,
             "skipped": snapshot.skipped,
-            "git_available": vcs.git_available(),
-            "svn_available": vcs.svn_available(),
+            "git_available": snapshot.git_available,
+            "svn_available": snapshot.svn_available,
         }))
     }
 

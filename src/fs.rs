@@ -7,12 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 #[cfg(target_os = "windows")]
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, OnceLock};
-#[cfg(target_os = "windows")]
-use std::time::Instant;
-use std::time::SystemTime;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 #[cfg(target_os = "macos")]
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(target_os = "macos")]
 use std::os::fd::AsRawFd;
@@ -34,6 +32,9 @@ const DIRECTORY_SEARCH_CACHE_LIMIT: usize = 8;
 const DIRECTORY_SEARCH_QUERY_CACHE_LIMIT: usize = 24;
 const GLOBAL_NAME_SEARCH_THREADS: usize = 1;
 const GLOBAL_NAME_SEARCH_ROOT_THREADS: usize = 3;
+const DIRECTORY_SNAPSHOT_CACHE_LIMIT: usize = 128;
+const DIRECTORY_SNAPSHOT_CACHE_MAX_ENTRIES: usize = 1_000_000;
+const DIRECTORY_SNAPSHOT_UNWATCHED_TTL: Duration = Duration::from_millis(750);
 
 #[cfg(test)]
 thread_local! {
@@ -125,7 +126,7 @@ pub fn worse_status(left: Option<VcsStatus>, right: Option<VcsStatus>) -> Option
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SortKey {
     Name,
@@ -135,7 +136,7 @@ pub enum SortKey {
     Size,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SortSpec {
     pub key: SortKey,
@@ -194,11 +195,366 @@ impl FileEntry {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DirectorySnapshot {
     pub path: PathBuf,
-    pub entries: Vec<FileEntry>,
+    pub entries: Arc<Vec<FileEntry>>,
     pub skipped: usize,
+    /// Process-local revision. It changes whenever a fresh snapshot is enumerated.
+    pub revision: u64,
+    pub vcs_revision: u64,
+    pub git_available: bool,
+    pub svn_available: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct DirectoryCacheKey {
+    path: PathBuf,
+    sort: SortSpec,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DirectoryIdentity {
+    modified: Option<SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+    #[cfg(target_os = "windows")]
+    attributes: u32,
+}
+
+impl DirectoryIdentity {
+    fn read(path: &Path) -> Option<Self> {
+        let metadata = fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        #[cfg(target_os = "windows")]
+        use std::os::windows::fs::MetadataExt;
+        Some(Self {
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+            #[cfg(unix)]
+            dev: metadata.dev(),
+            #[cfg(unix)]
+            ino: metadata.ino(),
+            #[cfg(unix)]
+            ctime: metadata.ctime(),
+            #[cfg(unix)]
+            ctime_nsec: metadata.ctime_nsec(),
+            #[cfg(target_os = "windows")]
+            attributes: metadata.file_attributes(),
+        })
+    }
+}
+
+fn cached_directory_identity_matches(path: &Path, entry: &DirectoryCacheEntry) -> bool {
+    #[cfg(target_os = "windows")]
+    if crate::network::resolve_unc(path).is_some() {
+        // Synchronous metadata on an offline SMB path can wait for the redirector timeout.
+        // Network snapshots are instead invalidated by the watch hub and bounded by the TTL
+        // when watching is unavailable, matching the last-known-first navigation model.
+        return true;
+    }
+    DirectoryIdentity::read(path).is_some_and(|identity| identity == entry.identity)
+}
+
+struct DirectoryCacheEntry {
+    snapshot: Arc<DirectorySnapshot>,
+    identity: DirectoryIdentity,
+    watch_root: PathBuf,
+    watched: bool,
+    stored_at: Instant,
+    last_used: u64,
+    entry_count: usize,
+}
+
+struct InflightDirectoryLoad {
+    result: Mutex<Option<Result<Arc<DirectorySnapshot>, String>>>,
+    ready: Condvar,
+}
+
+struct WatchedDirectoryRoot {
+    revision: u64,
+}
+
+#[derive(Default)]
+struct DirectorySnapshotCache {
+    entries: HashMap<DirectoryCacheKey, DirectoryCacheEntry>,
+    inflight: HashMap<DirectoryCacheKey, Arc<InflightDirectoryLoad>>,
+    watched_roots: HashMap<PathBuf, WatchedDirectoryRoot>,
+    root_aliases: HashMap<PathBuf, PathBuf>,
+    watcher: Option<RecommendedWatcher>,
+    watcher_attempted: bool,
+    clock: u64,
+    total_entries: usize,
+}
+
+impl DirectorySnapshotCache {
+    fn ensure_watcher(&mut self) {
+        if self.watcher_attempted {
+            return;
+        }
+        self.watcher_attempted = true;
+        self.watcher = notify::recommended_watcher(|result: notify::Result<notify::Event>| {
+            let Ok(event) = result else {
+                return;
+            };
+            if matches!(event.kind, EventKind::Access(_)) {
+                return;
+            }
+            invalidate_directory_cache_from_watcher(&event.paths);
+        })
+        .ok();
+    }
+
+    fn tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn ensure_watch(&mut self, root: &Path) {
+        if self.root_aliases.contains_key(root) {
+            return;
+        }
+        let Some(watcher) = self.watcher.as_mut() else {
+            return;
+        };
+        let watch_root = canonical_cache_path(root);
+        if !self.watched_roots.contains_key(&watch_root) {
+            if watcher
+                .watch(&watch_root, RecursiveMode::NonRecursive)
+                .is_err()
+            {
+                return;
+            }
+            self.watched_roots
+                .insert(watch_root.clone(), WatchedDirectoryRoot { revision: 0 });
+        }
+        self.root_aliases.insert(root.to_path_buf(), watch_root);
+    }
+
+    fn reconcile_watches(&mut self) {
+        let needed = self
+            .entries
+            .keys()
+            .map(|key| key.path.clone())
+            .chain(self.inflight.keys().map(|key| key.path.clone()))
+            .collect::<HashSet<_>>();
+        let stale_aliases = self
+            .root_aliases
+            .keys()
+            .filter(|root| !needed.contains(*root))
+            .cloned()
+            .collect::<Vec<_>>();
+        for root in stale_aliases {
+            let Some(watch_root) = self.root_aliases.remove(&root) else {
+                continue;
+            };
+            if self.root_aliases.values().any(|value| value == &watch_root) {
+                continue;
+            }
+            if let Some(watcher) = self.watcher.as_mut() {
+                let _ = watcher.unwatch(&watch_root);
+            }
+            self.watched_roots.remove(&watch_root);
+        }
+        for root in needed {
+            self.ensure_watch(&root);
+        }
+    }
+
+    fn evict_to_budget(&mut self, keep: &DirectoryCacheKey, count: usize) {
+        while self.entries.len() > DIRECTORY_SNAPSHOT_CACHE_LIMIT
+            || self.total_entries.saturating_add(count) > DIRECTORY_SNAPSHOT_CACHE_MAX_ENTRIES
+        {
+            let victim = self
+                .entries
+                .iter()
+                .filter(|(key, _)| *key != keep)
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone());
+            let Some(victim) = victim else {
+                break;
+            };
+            if let Some(entry) = self.entries.remove(&victim) {
+                self.total_entries = self.total_entries.saturating_sub(entry.entry_count);
+            }
+        }
+    }
+
+    fn insert(&mut self, key: DirectoryCacheKey, snapshot: Arc<DirectorySnapshot>) {
+        let count = snapshot.entries.len();
+        self.evict_to_budget(&key, count);
+        if count > DIRECTORY_SNAPSHOT_CACHE_MAX_ENTRIES {
+            self.reconcile_watches();
+            return;
+        }
+        let Some(identity) = DirectoryIdentity::read(&snapshot.path) else {
+            self.reconcile_watches();
+            return;
+        };
+        let watch_root = self
+            .root_aliases
+            .get(&key.path)
+            .cloned()
+            .unwrap_or_else(|| key.path.clone());
+        let watched = self.watched_roots.contains_key(&watch_root);
+        let last_used = self.tick();
+        if let Some(previous) = self.entries.insert(
+            key,
+            DirectoryCacheEntry {
+                snapshot,
+                identity,
+                watch_root,
+                watched,
+                stored_at: Instant::now(),
+                last_used,
+                entry_count: count,
+            },
+        ) {
+            self.total_entries = self.total_entries.saturating_sub(previous.entry_count);
+        }
+        self.total_entries = self.total_entries.saturating_add(count);
+        self.reconcile_watches();
+    }
+
+    fn invalidate_paths(&mut self, paths: &[PathBuf], reconcile: bool) {
+        let mut roots = HashSet::new();
+        for changed in paths {
+            let changed = normalize_cache_path(changed);
+            let mut matched_alias = false;
+            roots.insert(changed.clone());
+            if let Some(parent) = changed.parent() {
+                roots.insert(parent.to_path_buf());
+                if let Some(alias) = self.root_aliases.get(parent) {
+                    roots.insert(alias.clone());
+                    matched_alias = true;
+                }
+            }
+            if let Some(alias) = self.root_aliases.get(&changed) {
+                roots.insert(alias.clone());
+                matched_alias = true;
+            }
+            if matched_alias {
+                continue;
+            }
+            if let Ok(canonical) = dunce::canonicalize(&changed) {
+                let canonical = normalize_cache_path(&canonical);
+                if let Some(parent) = canonical.parent() {
+                    roots.insert(parent.to_path_buf());
+                }
+                roots.insert(canonical);
+            } else if let Some(parent) = changed.parent()
+                && let Ok(canonical) = dunce::canonicalize(parent)
+            {
+                roots.insert(normalize_cache_path(&canonical));
+            }
+        }
+        for root in roots {
+            if let Some(watched) = self.watched_roots.get_mut(&root) {
+                watched.revision = watched.revision.wrapping_add(1);
+            }
+            let removed = self
+                .entries
+                .iter()
+                .filter(|(key, entry)| key.path == root || entry.watch_root == root)
+                .map(|(key, _)| key.clone())
+                .collect::<Vec<_>>();
+            for key in removed {
+                if let Some(entry) = self.entries.remove(&key) {
+                    self.total_entries = self.total_entries.saturating_sub(entry.entry_count);
+                }
+            }
+        }
+        if reconcile {
+            self.reconcile_watches();
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) static DIRECTORY_CACHE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn directory_snapshot_cache() -> &'static Mutex<DirectorySnapshotCache> {
+    static CACHE: OnceLock<Mutex<DirectorySnapshotCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(DirectorySnapshotCache::default()));
+    let mut state = cache.lock().unwrap_or_else(|error| error.into_inner());
+    state.ensure_watcher();
+    drop(state);
+    cache
+}
+
+fn normalize_cache_path(path: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        PathBuf::from(path.to_string_lossy().replace('/', "\\").to_lowercase())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        path.to_path_buf()
+    }
+}
+
+fn canonical_cache_path(path: &Path) -> PathBuf {
+    normalize_cache_path(&dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+}
+
+fn absolute_directory_path(path: &Path) -> Result<PathBuf, String> {
+    if path.is_absolute() {
+        Ok(path.to_path_buf())
+    } else {
+        std::env::current_dir()
+            .map_err(|error| format!("无法确定当前文件夹：{error}"))
+            .map(|current| current.join(path))
+    }
+}
+
+static SNAPSHOT_REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn next_snapshot_revision() -> u64 {
+    SNAPSHOT_REVISION.fetch_add(1, AtomicOrdering::Relaxed)
+}
+
+/// Drops all cached directory snapshots. In-flight loads finish normally but are not cached.
+pub fn clear_directory_cache() {
+    let mut cache = directory_snapshot_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    cache.entries.clear();
+    cache.total_entries = 0;
+    cache.reconcile_watches();
+}
+
+/// Invalidates cached listings for one directory.
+pub fn invalidate_directory_cache(path: &Path) {
+    invalidate_directory_cache_for_paths(&[path.to_path_buf()]);
+}
+
+/// Invalidates cached parent and directory listings touched by watcher event paths.
+pub fn invalidate_directory_cache_for_paths(paths: &[PathBuf]) {
+    let normalized = paths
+        .iter()
+        .map(|path| normalize_cache_path(path))
+        .collect::<Vec<_>>();
+    if let Ok(mut cache) = directory_snapshot_cache().lock() {
+        cache.invalidate_paths(&normalized, true);
+    }
+}
+
+fn invalidate_directory_cache_from_watcher(paths: &[PathBuf]) {
+    let normalized = paths
+        .iter()
+        .map(|path| normalize_cache_path(path))
+        .collect::<Vec<_>>();
+    if let Ok(mut cache) = directory_snapshot_cache().lock() {
+        cache.invalidate_paths(&normalized, false);
+    }
 }
 
 #[derive(Debug)]
@@ -574,21 +930,135 @@ impl Drop for LowPriorityGuard {
     }
 }
 
+/// Enumerates a directory without consulting the process-local snapshot cache.
 pub fn load_directory(path: &Path, sort: SortSpec) -> Result<DirectorySnapshot, String> {
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|error| format!("无法确定当前文件夹：{error}"))?
-            .join(path)
-    };
+    load_directory_uncached(path, sort)
+}
+
+fn load_directory_uncached(path: &Path, sort: SortSpec) -> Result<DirectorySnapshot, String> {
+    let path = absolute_directory_path(path)?;
     let (mut entries, skipped) = load_directory_entries(&path)?;
     sort_entries(&mut entries, sort);
     Ok(DirectorySnapshot {
         path,
-        entries,
+        entries: Arc::new(entries),
         skipped,
+        revision: next_snapshot_revision(),
+        vcs_revision: 0,
+        git_available: false,
+        svn_available: false,
     })
+}
+
+/// Returns a shared, watcher-invalidated directory snapshot.
+///
+/// The snapshot keeps its `Arc<Vec<FileEntry>>`, so repeated navigation and tab switches can
+/// reuse the materialized listing without copying every entry. Concurrent calls for the same
+/// path and sort share one enumeration instead of issuing duplicate filesystem traffic.
+pub fn load_directory_cached(
+    path: &Path,
+    sort: SortSpec,
+) -> Result<Arc<DirectorySnapshot>, String> {
+    let path = absolute_directory_path(path)?;
+    let key = DirectoryCacheKey {
+        path: normalize_cache_path(&path),
+        sort,
+    };
+    let (inflight, is_owner, start_revision) = {
+        let mut cache = directory_snapshot_cache()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        cache.ensure_watch(&key.path);
+        let start_revision = cache
+            .root_aliases
+            .get(&key.path)
+            .and_then(|watch_root| cache.watched_roots.get(watch_root))
+            .map_or(0, |root| root.revision);
+
+        let cache_hit = cache.entries.get(&key).is_some_and(|entry| {
+            let identity_ok = cached_directory_identity_matches(&path, entry);
+            let freshness_ok =
+                entry.watched || entry.stored_at.elapsed() <= DIRECTORY_SNAPSHOT_UNWATCHED_TTL;
+            identity_ok && freshness_ok
+        });
+        if cache_hit {
+            let tick = cache.clock.wrapping_add(1);
+            cache.clock = tick;
+            let entry = cache
+                .entries
+                .get_mut(&key)
+                .expect("directory cache hit must still exist");
+            entry.last_used = tick;
+            return Ok(Arc::clone(&entry.snapshot));
+        }
+        if let Some(entry) = cache.entries.remove(&key) {
+            cache.total_entries = cache.total_entries.saturating_sub(entry.entry_count);
+        }
+
+        if let Some(existing) = cache.inflight.get(&key).cloned() {
+            (existing, false, start_revision)
+        } else {
+            let load = Arc::new(InflightDirectoryLoad {
+                result: Mutex::new(None),
+                ready: Condvar::new(),
+            });
+            cache.inflight.insert(key.clone(), Arc::clone(&load));
+            (load, true, start_revision)
+        }
+    };
+
+    if !is_owner {
+        let mut result = inflight
+            .result
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        while result.is_none() {
+            result = inflight
+                .ready
+                .wait(result)
+                .unwrap_or_else(|error| error.into_inner());
+        }
+        return result
+            .as_ref()
+            .expect("in-flight directory load must have a result")
+            .clone();
+    }
+
+    let result = load_directory_uncached(&path, sort).map(Arc::new);
+    {
+        let mut slot = inflight
+            .result
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        *slot = Some(result.clone());
+        inflight.ready.notify_all();
+    }
+
+    let mut cache = directory_snapshot_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if cache
+        .inflight
+        .get(&key)
+        .is_some_and(|candidate| Arc::ptr_eq(candidate, &inflight))
+    {
+        cache.inflight.remove(&key);
+    }
+    if let Ok(snapshot) = &result {
+        let revision_unchanged = cache
+            .root_aliases
+            .get(&key.path)
+            .and_then(|watch_root| cache.watched_roots.get(watch_root))
+            .is_none_or(|root| root.revision == start_revision);
+        if revision_unchanged {
+            cache.insert(key, Arc::clone(snapshot));
+        } else {
+            cache.reconcile_watches();
+        }
+    } else {
+        cache.reconcile_watches();
+    }
+    result
 }
 
 fn load_directory_entries(path: &Path) -> Result<(Vec<FileEntry>, usize), String> {
@@ -600,6 +1070,10 @@ fn load_directory_entries(path: &Path) -> Result<(Vec<FileEntry>, usize), String
 }
 
 fn load_directory_entries_direct(path: &Path) -> Result<(Vec<FileEntry>, usize), String> {
+    #[cfg(target_os = "windows")]
+    if let Some(result) = crate::win_dir::load_directory(path) {
+        return result;
+    }
     #[cfg(target_os = "macos")]
     {
         // The bulk attribute API is an optimization, not a capability boundary. Some
@@ -2266,6 +2740,125 @@ mod tests {
         assert_eq!(bulk.len(), 5);
 
         fs::remove_dir_all(root).expect("clean test directory");
+    }
+
+    #[test]
+    fn cached_directory_snapshot_reuses_arc_and_invalidates() {
+        let _guard = DIRECTORY_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "kite-directory-cache-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or(Duration::ZERO)
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).expect("create cache fixture");
+        fs::write(root.join("alpha.txt"), b"alpha").expect("write alpha");
+        clear_directory_cache();
+
+        let first = load_directory_cached(&root, SortSpec::default()).expect("first cached load");
+        let second = load_directory_cached(&root, SortSpec::default()).expect("second cached load");
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.entries.len(), 1);
+
+        fs::write(root.join("beta.txt"), b"beta").expect("write beta");
+        invalidate_directory_cache_for_paths(&[root.join("beta.txt")]);
+        let third = load_directory_cached(&root, SortSpec::default()).expect("reloaded listing");
+        assert!(!Arc::ptr_eq(&first, &third));
+        assert_eq!(third.entries.len(), 2);
+        assert!(third.entries.iter().any(|entry| entry.name == "beta.txt"));
+        assert!(third.revision > first.revision);
+
+        clear_directory_cache();
+        fs::remove_dir_all(&root).expect("remove cache fixture");
+    }
+
+    #[test]
+    fn cache_watcher_invalidates_in_place_file_changes() {
+        let _guard = DIRECTORY_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "kite-directory-watch-invalidate-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or(Duration::ZERO)
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).expect("create watch-invalidated fixture");
+        let file = root.join("payload.bin");
+        fs::write(&file, b"a").expect("write initial payload");
+        clear_directory_cache();
+        let initial = load_directory_cached(&root, SortSpec::default()).expect("initial load");
+        assert_eq!(initial.entries[0].size, 1);
+
+        fs::write(&file, vec![b'x'; 128]).expect("resize payload");
+        let mut updated = false;
+        for _ in 0..150 {
+            let snapshot =
+                load_directory_cached(&root, SortSpec::default()).expect("reload watched dir");
+            if snapshot.entries[0].size == 128 {
+                updated = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        clear_directory_cache();
+        fs::remove_dir_all(&root).expect("remove watch-invalidated fixture");
+        assert!(
+            updated,
+            "directory watcher did not invalidate an in-place file change"
+        );
+    }
+
+    #[test]
+    fn concurrent_cached_loads_share_one_snapshot() {
+        let _guard = DIRECTORY_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        use std::sync::Barrier;
+
+        let root = std::env::temp_dir().join(format!(
+            "kite-directory-coalesce-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or(Duration::ZERO)
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).expect("create coalesce fixture");
+        for index in 0..512 {
+            fs::write(root.join(format!("item-{index:04}.txt")), b"x").expect("write item");
+        }
+        clear_directory_cache();
+        let barrier = Arc::new(Barrier::new(8));
+        let handles = (0..8)
+            .map(|_| {
+                let root = root.clone();
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    load_directory_cached(&root, SortSpec::default()).expect("coalesced load")
+                })
+            })
+            .collect::<Vec<_>>();
+        let snapshots = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("load thread"))
+            .collect::<Vec<_>>();
+        assert!(
+            snapshots
+                .iter()
+                .all(|snapshot| Arc::ptr_eq(&snapshots[0], snapshot))
+        );
+        assert_eq!(snapshots[0].entries.len(), 512);
+
+        clear_directory_cache();
+        fs::remove_dir_all(&root).expect("remove coalesce fixture");
     }
 
     #[test]

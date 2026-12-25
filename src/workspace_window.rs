@@ -301,7 +301,7 @@ fn append_tree(
             ascending: true,
         },
     )?;
-    for entry in snapshot.entries {
+    for entry in snapshot.entries.iter() {
         let is_dir = entry.kind == EntryKind::Directory;
         rows.push(TreeRow {
             entry: entry.clone(),

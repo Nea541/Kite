@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::actions::{
     CloseTab, NewDocument, NextTab, OpenWorkbenchDocument, PreviousTab, SaveEditorAs,
@@ -15,7 +16,7 @@ use crate::windows_capability_ui::{
 };
 use crate::windows_capability_ui::{
     EditorRegistry, EntryKind, FileEntry, PROVIDER_IMAGE, PROVIDER_MARKDOWN, PROVIDER_TEXT,
-    PROVIDER_VIDEO, PROVIDER_XMIND, SortKey, SortSpec, list_directory,
+    PROVIDER_VIDEO, PROVIDER_XMIND, SortKey, SortSpec, load_directory_view,
 };
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
@@ -1766,7 +1767,7 @@ pub(crate) struct DocumentsWindow {
     _workspace_subscription: Subscription,
     sidebar_resize_state: Entity<ResizableState>,
     root: PathBuf,
-    sidebar_entries: HashMap<PathBuf, Vec<FileEntry>>,
+    sidebar_entries: HashMap<PathBuf, Arc<Vec<FileEntry>>>,
     sidebar_expanded: HashSet<PathBuf>,
     sidebar_loading: HashSet<PathBuf>,
     sidebar_error: Option<SharedString>,
@@ -1884,7 +1885,7 @@ impl DocumentsWindow {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    list_directory(
+                    load_directory_view(
                         &query_path,
                         SortSpec {
                             key: SortKey::Name,
@@ -1897,13 +1898,8 @@ impl DocumentsWindow {
                 this.sidebar_loading.remove(&update_path);
                 match result {
                     Ok(snapshot) => {
-                        let mut entries = snapshot.entries;
-                        entries.sort_by(|left, right| {
-                            right.is_dir().cmp(&left.is_dir()).then_with(|| {
-                                left.name.to_lowercase().cmp(&right.name.to_lowercase())
-                            })
-                        });
-                        this.sidebar_entries.insert(update_path, entries);
+                        this.sidebar_entries
+                            .insert(update_path, Arc::clone(&snapshot.entries));
                         this.sidebar_error = None;
                     }
                     Err(error) => {
@@ -1953,7 +1949,7 @@ impl DocumentsWindow {
         let Some(entries) = self.sidebar_entries.get(directory) else {
             return;
         };
-        for entry in entries {
+        for entry in entries.iter() {
             rows.push(DocumentsSidebarRow {
                 entry: entry.clone(),
                 depth,

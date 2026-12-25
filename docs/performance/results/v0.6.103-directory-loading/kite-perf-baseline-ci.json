@@ -1,0 +1,5895 @@
+{
+  "schema_version": 1,
+  "generated_at_unix_ms": 1798121169066,
+  "kite_version": "0.6.103",
+  "git_commit": "ad82180755d4a78c659328737e14a6324a9ff060",
+  "profile": "ci",
+  "build_profile": "release",
+  "host": {
+    "os": "macos",
+    "os_version": "macOS 27.0.1",
+    "architecture": "aarch64",
+    "cpu_model": "Apple M1 Max",
+    "logical_cores": 10,
+    "memory_bytes": 68719476736,
+    "fixture_filesystem": "apfs",
+    "fixture_disk_kind": "SSD",
+    "fixture_disk_total_bytes": 994662584320,
+    "fixture_disk_available_bytes": 301760122304
+  },
+  "method": {
+    "timer": "std::time::Instant (monotonic)",
+    "percentile": "linear interpolation over sorted samples",
+    "rss": "sysinfo resident memory sampled every 10 ms; peak is max of sampler and post-sample RSS",
+    "cache_control": "fixtures are generated locally; the harness does not purge OS caches",
+    "interactive_samples": 10,
+    "cold_samples": 5
+  },
+  "fixtures": [
+    {
+      "name": "directories/flat-1000",
+      "kind": "flat_directory",
+      "entries": 1000,
+      "bytes": 64000,
+      "description": "Flat directory used for load and sort measurements"
+    },
+    {
+      "name": "directories/flat-10000",
+      "kind": "flat_directory",
+      "entries": 10000,
+      "bytes": 640000,
+      "description": "Flat directory used for load and sort measurements"
+    },
+    {
+      "name": "trees/tree-10000",
+      "kind": "nested_tree",
+      "entries": 10000,
+      "bytes": 640000,
+      "description": "Nested tree used for column and global name search"
+    },
+    {
+      "name": "content",
+      "kind": "text_corpus",
+      "entries": 500,
+      "bytes": 773890,
+      "description": "UTF-8 corpus used for content indexing and incremental updates"
+    },
+    {
+      "name": "copy/copy-source",
+      "kind": "copy_source",
+      "entries": 1000,
+      "bytes": 64000,
+      "description": "Small-file tree used for copy operations"
+    },
+    {
+      "name": "copy/move-sources",
+      "kind": "move_sources",
+      "entries": 500,
+      "bytes": 32000,
+      "description": "Precreated sources used for move measurements"
+    },
+    {
+      "name": "archive/source",
+      "kind": "archive_source",
+      "entries": 500,
+      "bytes": 773890,
+      "description": "Compressible text tree used for archive measurements"
+    },
+    {
+      "name": "large/large-64.bin",
+      "kind": "large_file",
+      "entries": 1,
+      "bytes": 67108864,
+      "description": "Deterministic binary file used for I/O, hash, and copy measurements"
+    },
+    {
+      "name": "text/text-1mib.txt",
+      "kind": "text_file",
+      "entries": 1,
+      "bytes": 1048576,
+      "description": "Deterministic UTF-8 file used for preview and editor measurements"
+    },
+    {
+      "name": "text/text-8mib.txt",
+      "kind": "text_file",
+      "entries": 1,
+      "bytes": 8388608,
+      "description": "Deterministic UTF-8 file used for preview and editor measurements"
+    },
+    {
+      "name": "text/text-100mib.txt",
+      "kind": "text_file",
+      "entries": 1,
+      "bytes": 104857600,
+      "description": "Deterministic UTF-8 file used for preview and editor measurements"
+    },
+    {
+      "name": "vcs/git",
+      "kind": "git_worktree",
+      "entries": 5000,
+      "bytes": 320000,
+      "description": "Git worktree used for clean and dirty VCS status measurements"
+    }
+  ],
+  "coverage": [
+    {
+      "area": "Startup and launch",
+      "status": "not_automated",
+      "automated_scenarios": [],
+      "gaps": [
+        "release EXE cold/warm start, CLI/default-handler launch, and first paint",
+        "release app cold/warm start, Finder/default-handler launch, and first paint"
+      ]
+    },
+    {
+      "area": "Column navigation",
+      "status": "partial",
+      "automated_scenarios": [
+        "load_directory_1000_name_sort",
+        "load_directory_10000_name_sort",
+        "sort_entries_10000_name",
+        "sort_entries_10000_modified",
+        "sort_entries_10000_kind",
+        "sort_entries_10000_size",
+        "sort_entries_10000_vcs"
+      ],
+      "gaps": [
+        "native GPUI next-column, filter, group, and frame-stall measurement",
+        "native SwiftUI column rendering and frame-stall measurement"
+      ]
+    },
+    {
+      "area": "Tabs and session restore",
+      "status": "partial",
+      "automated_scenarios": [
+        "load_session_20_tabs",
+        "save_session_20_tabs"
+      ],
+      "gaps": [
+        "native GPUI tab open, switch, close, and restore-render measurement",
+        "native SwiftUI tab open, switch, close, and restore-render measurement"
+      ]
+    },
+    {
+      "area": "Directory watch and refresh",
+      "status": "not_automated",
+      "automated_scenarios": [],
+      "gaps": [
+        "Swift DispatchSource event-to-refresh and frame-stall measurement"
+      ]
+    },
+    {
+      "area": "Column search",
+      "status": "partial",
+      "automated_scenarios": [
+        "search_directory_10000"
+      ],
+      "gaps": [
+        "GPUI search-field feedback and frame-stall measurement",
+        "SwiftUI search-field feedback and frame-stall measurement"
+      ]
+    },
+    {
+      "area": "Global name search",
+      "status": "measured",
+      "automated_scenarios": [
+        "global_name_search_10000",
+        "global_name_search_multi_root",
+        "name_index_cold_build_10000",
+        "name_index_warm_query_10000",
+        "name_index_incremental_update_to_query"
+      ],
+      "gaps": []
+    },
+    {
+      "area": "Global content search",
+      "status": "partial",
+      "automated_scenarios": [
+        "cold_content_index_build",
+        "warm_content_query",
+        "incremental_update_to_query"
+      ],
+      "gaps": [
+        "GPUI result-card rendering and frame-stall measurement",
+        "SwiftUI result-card rendering and frame-stall measurement"
+      ]
+    },
+    {
+      "area": "Preview and editor",
+      "status": "partial",
+      "automated_scenarios": [
+        "text_open_1mib",
+        "text_open_8mib",
+        "text_open_100mib",
+        "text_preview_100mib_prefix",
+        "log_preview_100mib_tail",
+        "image_preview_3200x2000_thumbnail"
+      ],
+      "gaps": [
+        "GPUI image validation, layout, paint, and scroll-stall measurement",
+        "Quick Look, SwiftUI preview, NSTextView, and scroll-stall measurement"
+      ]
+    },
+    {
+      "area": "File operations",
+      "status": "partial",
+      "automated_scenarios": [
+        "create_100_files",
+        "rename_file",
+        "copy_small_file_tree",
+        "move_small_file_tree",
+        "copy_large_file"
+      ],
+      "gaps": [
+        "GPUI progress feedback, recycle-bin action, and Explorer clipboard integration",
+        "SwiftUI progress feedback, Finder clipboard integration, and trash action"
+      ]
+    },
+    {
+      "area": "Archive operations",
+      "status": "partial",
+      "automated_scenarios": [
+        "compress_zip",
+        "compress_tar_gz",
+        "extract_zip",
+        "extract_tar_gz",
+        "compress_large_file_zip"
+      ],
+      "gaps": [
+        "GPUI archive progress and frame-stall measurement",
+        "SwiftUI archive progress and frame-stall measurement"
+      ]
+    },
+    {
+      "area": "VCS and context menus",
+      "status": "partial",
+      "automated_scenarios": [
+        "git_clean_status",
+        "git_dirty_status_100_files",
+        "apply_vcs_statuses"
+      ],
+      "gaps": [
+        "Windows native Shell context-menu and third-party extension latency",
+        "AppKit menu latency and SVN fixture when svn is unavailable",
+        "SVN was not available in the benchmark environment"
+      ]
+    },
+    {
+      "area": "Sidebar and devices",
+      "status": "partial",
+      "automated_scenarios": [
+        "volume_enumeration"
+      ],
+      "gaps": [
+        "WPD/MTP first listing, navigation, and copy throughput with a controlled device",
+        "USB volume first listing and copy throughput with a controlled device"
+      ]
+    },
+    {
+      "area": "Update path",
+      "status": "partial",
+      "automated_scenarios": [
+        "sha256_verify_large_file"
+      ],
+      "gaps": [
+        "GitHub Release API, download throughput, installer, and restart with --include-network"
+      ]
+    }
+  ],
+  "summary": {
+    "measured_scenarios": 39,
+    "not_automated_scenarios": 23,
+    "errors": 0,
+    "slowest_scenarios": [
+      {
+        "area": "Global content search",
+        "scenario": "cold_content_index_build",
+        "p95_ms": 502.20801700000004,
+        "sample_count": 5
+      },
+      {
+        "area": "Global name search",
+        "scenario": "name_index_incremental_update_to_query",
+        "p95_ms": 367.53645,
+        "sample_count": 5
+      },
+      {
+        "area": "Global name search",
+        "scenario": "name_index_cold_build_10000",
+        "p95_ms": 194.5320756,
+        "sample_count": 5
+      },
+      {
+        "area": "VCS and context menus",
+        "scenario": "git_dirty_status_100_files",
+        "p95_ms": 100.8483328,
+        "sample_count": 5
+      },
+      {
+        "area": "Archive operations",
+        "scenario": "extract_tar_gz",
+        "p95_ms": 82.2787994,
+        "sample_count": 5
+      },
+      {
+        "area": "Preview and editor",
+        "scenario": "image_preview_3200x2000_thumbnail",
+        "p95_ms": 81.22615819999999,
+        "sample_count": 5
+      },
+      {
+        "area": "File operations",
+        "scenario": "create_100_files",
+        "p95_ms": 68.63875594999996,
+        "sample_count": 10
+      },
+      {
+        "area": "Archive operations",
+        "scenario": "extract_zip",
+        "p95_ms": 62.6934836,
+        "sample_count": 5
+      },
+      {
+        "area": "Global content search",
+        "scenario": "incremental_update_to_query",
+        "p95_ms": 55.10758379999999,
+        "sample_count": 5
+      },
+      {
+        "area": "Archive operations",
+        "scenario": "compress_zip",
+        "p95_ms": 27.3437994,
+        "sample_count": 5
+      },
+      {
+        "area": "File operations",
+        "scenario": "copy_small_file_tree",
+        "p95_ms": 19.62495435,
+        "sample_count": 10
+      },
+      {
+        "area": "Column navigation",
+        "scenario": "load_directory_10000_name_sort",
+        "p95_ms": 15.846712499999999,
+        "sample_count": 10
+      }
+    ],
+    "highest_variance_scenarios": [
+      {
+        "area": "VCS and context menus",
+        "scenario": "git_dirty_status_100_files",
+        "p95_to_p50_ratio": 3306.502714754098,
+        "sample_count": 5
+      },
+      {
+        "area": "File operations",
+        "scenario": "rename_file",
+        "p95_to_p50_ratio": 8.581707710843373,
+        "sample_count": 10
+      },
+      {
+        "area": "Preview and editor",
+        "scenario": "text_open_8mib",
+        "p95_to_p50_ratio": 2.1282475463935198,
+        "sample_count": 5
+      },
+      {
+        "area": "Column navigation",
+        "scenario": "sort_entries_10000_modified",
+        "p95_to_p50_ratio": 2.0018476453214173,
+        "sample_count": 10
+      },
+      {
+        "area": "Update path",
+        "scenario": "sha256_verify_large_file",
+        "p95_to_p50_ratio": 1.592796911196911,
+        "sample_count": 5
+      },
+      {
+        "area": "File operations",
+        "scenario": "create_100_files",
+        "p95_to_p50_ratio": 1.5577980314105335,
+        "sample_count": 10
+      },
+      {
+        "area": "Global name search",
+        "scenario": "name_index_warm_query_10000",
+        "p95_to_p50_ratio": 1.5368691437442064,
+        "sample_count": 10
+      },
+      {
+        "area": "Column navigation",
+        "scenario": "sort_entries_10000_size",
+        "p95_to_p50_ratio": 1.466116405488574,
+        "sample_count": 10
+      }
+    ],
+    "highest_memory_scenarios": [
+      {
+        "area": "Global content search",
+        "scenario": "cold_content_index_build",
+        "peak_rss_delta_bytes": 26509312,
+        "sample_count": 5
+      },
+      {
+        "area": "Global name search",
+        "scenario": "name_index_incremental_update_to_query",
+        "peak_rss_delta_bytes": 2146304,
+        "sample_count": 5
+      },
+      {
+        "area": "Column navigation",
+        "scenario": "load_directory_10000_name_sort",
+        "peak_rss_delta_bytes": 2129920,
+        "sample_count": 10
+      },
+      {
+        "area": "Column navigation",
+        "scenario": "sort_entries_10000_modified",
+        "peak_rss_delta_bytes": 1982464,
+        "sample_count": 10
+      },
+      {
+        "area": "Global name search",
+        "scenario": "name_index_cold_build_10000",
+        "peak_rss_delta_bytes": 1294336,
+        "sample_count": 5
+      },
+      {
+        "area": "File operations",
+        "scenario": "create_100_files",
+        "peak_rss_delta_bytes": 1228800,
+        "sample_count": 10
+      },
+      {
+        "area": "Archive operations",
+        "scenario": "compress_large_file_zip",
+        "peak_rss_delta_bytes": 1064960,
+        "sample_count": 5
+      },
+      {
+        "area": "Column navigation",
+        "scenario": "sort_entries_10000_name",
+        "peak_rss_delta_bytes": 671744,
+        "sample_count": 10
+      }
+    ]
+  },
+  "results": [
+    {
+      "area": "Column navigation",
+      "scenario": "load_directory_1000_name_sort",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.903875,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 1106347.6697552206,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 24018944,
+          "peak_rss_bytes": 24068096,
+          "peak_rss_delta_bytes": 49152,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 1.137833,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 878863.5942181322,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 24068096,
+          "peak_rss_bytes": 24084480,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 1.247625,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 801522.8934976455,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 24068096,
+          "peak_rss_bytes": 24084480,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 1.2691670000000002,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 787918.3748080434,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 24068096,
+          "peak_rss_bytes": 24100864,
+          "peak_rss_delta_bytes": 32768,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 1.272875,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 785623.0973190613,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 24084480,
+          "peak_rss_bytes": 24100864,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 1.344708,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 743655.8717580322,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 24084480,
+          "peak_rss_bytes": 24100864,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 1.263458,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 791478.624536787,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 24084480,
+          "peak_rss_bytes": 24117248,
+          "peak_rss_delta_bytes": 32768,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 1.244125,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 803777.7554506179,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 24100864,
+          "peak_rss_bytes": 24117248,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 1.229084,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 813614.0410256743,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 24100864,
+          "peak_rss_bytes": 24117248,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 1.3806669999999999,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 724287.6088151596,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 24100864,
+          "peak_rss_bytes": 24117248,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 0.903875,
+        "p50_ms": 1.2555415,
+        "p95_ms": 1.3644854499999999,
+        "max_ms": 1.3806669999999999,
+        "mean_ms": 1.2293417000000002,
+        "throughput_p50": 796500.7590172163,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 49152,
+        "cpu_ms_p50": 2
+      },
+      "details": null,
+      "notes": [
+        "Measures directory metadata read, hidden filtering, and name sorting.",
+        "The result excludes native list rendering."
+      ]
+    },
+    {
+      "area": "Column navigation",
+      "scenario": "load_directory_10000_name_sort",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 15.524,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 644163.8752898738,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 27312128,
+          "peak_rss_bytes": 29442048,
+          "peak_rss_delta_bytes": 2129920,
+          "cpu_ms": 16,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 16.11075,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 620703.5674937542,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 29425664,
+          "peak_rss_bytes": 29523968,
+          "peak_rss_delta_bytes": 98304,
+          "cpu_ms": 17,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 13.832875,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 722915.5182852444,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 29507584,
+          "peak_rss_bytes": 29523968,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 14,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 12.769459000000001,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 783118.5330560989,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 29507584,
+          "peak_rss_bytes": 29523968,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 13,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 12.097458,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 826619.939494727,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 29507584,
+          "peak_rss_bytes": 29523968,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 12,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 12.466292000000001,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 802163.1452239366,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 29507584,
+          "peak_rss_bytes": 29540352,
+          "peak_rss_delta_bytes": 32768,
+          "cpu_ms": 13,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 13.348,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 749175.9065028469,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 29523968,
+          "peak_rss_bytes": 29540352,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 14,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 12.674417,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 788990.9255786677,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 29523968,
+          "peak_rss_bytes": 29540352,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 13,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 12.843292,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 778616.5727603172,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 29523968,
+          "peak_rss_bytes": 29540352,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 14,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 13.588208,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 735932.2141668717,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 29523968,
+          "peak_rss_bytes": 29540352,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 14,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 12.097458,
+        "p50_ms": 13.095646,
+        "p95_ms": 15.846712499999999,
+        "max_ms": 16.11075,
+        "mean_ms": 13.5254751,
+        "throughput_p50": 763896.239631582,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 2129920,
+        "cpu_ms_p50": 14
+      },
+      "details": null,
+      "notes": [
+        "Measures directory metadata read, hidden filtering, and name sorting.",
+        "The result excludes native list rendering."
+      ]
+    },
+    {
+      "area": "Column navigation",
+      "scenario": "sort_entries_10000_name",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.809625,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 12351397.251814112,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 34783232,
+          "peak_rss_bytes": 34799616,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.96175,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 10397712.503249284,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 34783232,
+          "peak_rss_bytes": 35454976,
+          "peak_rss_delta_bytes": 671744,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.989167,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 10109516.3910644,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 35438592,
+          "peak_rss_bytes": 35454976,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.978167,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 10223203.19536439,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 35438592,
+          "peak_rss_bytes": 35454976,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 1.067583,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 9366953.201765109,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 35438592,
+          "peak_rss_bytes": 35454976,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 1.181334,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 8465006.509590006,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 35438592,
+          "peak_rss_bytes": 35454976,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 1.176458,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 8500090.950973175,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 35438592,
+          "peak_rss_bytes": 35454976,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 1.3173329999999999,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 7591095.03823255,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 35438592,
+          "peak_rss_bytes": 35454976,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 1.3221669999999999,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 7563341.090800179,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 35438592,
+          "peak_rss_bytes": 35454976,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 1.4900829999999998,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 6711035.559764121,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 35438592,
+          "peak_rss_bytes": 35454976,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 0.809625,
+        "p50_ms": 1.1220205,
+        "p95_ms": 1.4145207999999996,
+        "max_ms": 1.4900829999999998,
+        "mean_ms": 1.1293667,
+        "throughput_p50": 8933522.076369142,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 671744,
+        "cpu_ms_p50": 2
+      },
+      "details": null,
+      "notes": [
+        "Measures the Core sort step on an already loaded directory."
+      ]
+    },
+    {
+      "area": "Column navigation",
+      "scenario": "sort_entries_10000_modified",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 1.8041660000000002,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 5542727.221331075,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 35454976,
+          "peak_rss_bytes": 35536896,
+          "peak_rss_delta_bytes": 81920,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 2.050041,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 4877951.221463376,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 35520512,
+          "peak_rss_bytes": 35536896,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 3,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 2.0815420000000002,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 4804130.783813153,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 35520512,
+          "peak_rss_bytes": 35536896,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 3,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 1.023417,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 9771188.088530872,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 35520512,
+          "peak_rss_bytes": 35536896,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 2.435209,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 4106423.719688947,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 35520512,
+          "peak_rss_bytes": 35536896,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 3,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 1.045792,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 9562130.901747193,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 35520512,
+          "peak_rss_bytes": 35536896,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 0.992375,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 10076835.87353571,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 35520512,
+          "peak_rss_bytes": 35553280,
+          "peak_rss_delta_bytes": 32768,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 3.548083,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 2818423.3570635184,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 35569664,
+          "peak_rss_bytes": 37552128,
+          "peak_rss_delta_bytes": 1982464,
+          "cpu_ms": 4,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 4.561624999999999,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 2192201.2440742063,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 37535744,
+          "peak_rss_bytes": 37650432,
+          "peak_rss_delta_bytes": 114688,
+          "cpu_ms": 5,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 3.614458,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 2766666.5375555614,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 37634048,
+          "peak_rss_bytes": 37666816,
+          "peak_rss_delta_bytes": 32768,
+          "cpu_ms": 4,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 0.992375,
+        "p50_ms": 2.0657915,
+        "p95_ms": 4.135399849999999,
+        "max_ms": 4.561624999999999,
+        "mean_ms": 2.3156708000000004,
+        "throughput_p50": 4841041.002638265,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 1982464,
+        "cpu_ms_p50": 3
+      },
+      "details": null,
+      "notes": [
+        "Measures the Core sort step on an already loaded directory."
+      ]
+    },
+    {
+      "area": "Column navigation",
+      "scenario": "sort_entries_10000_kind",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.88525,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 11296243.998870376,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38567936,
+          "peak_rss_bytes": 38584320,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 3.345167,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 2989387.3758768993,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38567936,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 180224,
+          "cpu_ms": 4,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 5.604292,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 1784346.7114133239,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 5,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 4.185833,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 2389010.741708998,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 3,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 3.438333,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 2908386.1278125183,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 4,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 3.794042,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 2635711.4655030174,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 5,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 3.036708,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 3293039.6995694023,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 5,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 3.8847080000000003,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 2574196.0528307403,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 5,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 3.683042,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 2715146.8813008377,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 5,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 1.198542,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 8343470.650173294,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 3,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 0.88525,
+        "p50_ms": 3.5606875000000002,
+        "p95_ms": 4.965985449999998,
+        "max_ms": 5.604292,
+        "mean_ms": 3.3055917,
+        "throughput_p50": 2811766.5045566782,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 180224,
+        "cpu_ms_p50": 4
+      },
+      "details": null,
+      "notes": [
+        "Measures the Core sort step on an already loaded directory."
+      ]
+    },
+    {
+      "area": "Column navigation",
+      "scenario": "sort_entries_10000_size",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.960833,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 10407635.874288248,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 4.273875,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 2339797.0226082886,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 4,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 2.6912920000000002,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 3715687.4839296513,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 3,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.839417,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 11913030.114948828,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 2.920667,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 3423875.4366725134,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 4,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 2.782583,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 3593783.1863416117,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 4,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 3.140666,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 3184038.035244754,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 4,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 2.9349160000000003,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 3407252.5414696704,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 4,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 4.307708000000001,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 2321420.1148267244,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 4,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 4.2205,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 2369387.5133278044,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 4,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 0.839417,
+        "p50_ms": 2.9277915,
+        "p95_ms": 4.292483150000001,
+        "max_ms": 4.307708000000001,
+        "mean_ms": 2.9072457000000003,
+        "throughput_p50": 3415563.9890710916,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 4
+      },
+      "details": null,
+      "notes": [
+        "Measures the Core sort step on an already loaded directory."
+      ]
+    },
+    {
+      "area": "Column navigation",
+      "scenario": "sort_entries_10000_vcs",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 1.432542,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 6980598.1255697915,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 2.8822919999999996,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 3469461.1094226404,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 4,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 3.973125,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 2516910.492370615,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 4,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 2.8492080000000004,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 3509747.270118573,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 4,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 3.303958,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 3026672.857221551,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 4,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 2.75225,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 3633390.862021982,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 4,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 2.826166,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 3538362.573182184,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 4,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 0.877083,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 11401429.511232119,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 0.822916,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 12151908.57876138,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 0.901792,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 11089031.617046947,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 38731776,
+          "peak_rss_bytes": 38748160,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 0.822916,
+        "p50_ms": 2.7892080000000004,
+        "p95_ms": 3.6719998499999993,
+        "max_ms": 3.973125,
+        "mean_ms": 2.2621332,
+        "throughput_p50": 3585876.717602083,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 4
+      },
+      "details": null,
+      "notes": [
+        "Measures the Core sort step on an already loaded directory."
+      ]
+    },
+    {
+      "area": "Column navigation",
+      "scenario": "native GPUI next-column, filter, group, and frame-stall measurement",
+      "boundary": "windows_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Column navigation",
+      "scenario": "native SwiftUI column rendering and frame-stall measurement",
+      "boundary": "macos_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Tabs and session restore",
+      "scenario": "load_session_20_tabs",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.0030045767335656775,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 6656511.639915758,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39305216,
+          "peak_rss_bytes": 39321600,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.002785870132040782,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 7179085.546729722,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39305216,
+          "peak_rss_bytes": 39321600,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.0027637837165598055,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 7236456.268327254,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39305216,
+          "peak_rss_bytes": 39321600,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.002756083948847977,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 7256673.008222356,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39305216,
+          "peak_rss_bytes": 39321600,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.002759965336424353,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 7246467.8219150435,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39305216,
+          "peak_rss_bytes": 39321600,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 0.0029006966585450747,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 6894895.383521956,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39305216,
+          "peak_rss_bytes": 39321600,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 0.002903380189281775,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 6888522.582689217,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39305216,
+          "peak_rss_bytes": 39321600,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 0.002855564559419793,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 7003868.966654949,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39305216,
+          "peak_rss_bytes": 39321600,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 0.002904673714783619,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 6885454.947386364,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39305216,
+          "peak_rss_bytes": 39321600,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 0.002990783898558526,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 6687210.001912689,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39305216,
+          "peak_rss_bytes": 39321600,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 0.002756083948847977,
+        "p50_ms": 0.002878130608982434,
+        "p95_ms": 0.0029983699578124594,
+        "max_ms": 0.0030045767335656775,
+        "mean_ms": 0.0028625378888027385,
+        "throughput_p50": 6949382.175088452,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 0
+      },
+      "details": {
+        "batch_iterations": 16719,
+        "batch_elapsed_ms": 50.002041999999996
+      },
+      "notes": [
+        "Measures Core session parsing and normalization."
+      ]
+    },
+    {
+      "area": "Tabs and session restore",
+      "scenario": "save_session_20_tabs",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.0019245599645908707,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 10391985.891825235,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39337984,
+          "peak_rss_bytes": 39354368,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.001900158952728378,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 10525435.23860603,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39337984,
+          "peak_rss_bytes": 39354368,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.0018566334236809862,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 10772185.690995336,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39337984,
+          "peak_rss_bytes": 39354368,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.001850421551213736,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 10808347.9609722,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39337984,
+          "peak_rss_bytes": 39354368,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.0018531459753928254,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 10792457.942100566,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39337984,
+          "peak_rss_bytes": 39354368,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 0.0018471288463669609,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 10827614.997912653,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39337984,
+          "peak_rss_bytes": 39354368,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 0.0018749734148262027,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 10666817.908910919,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39337984,
+          "peak_rss_bytes": 39354368,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 0.0018583949529862118,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 10761974.986997496,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39337984,
+          "peak_rss_bytes": 39354368,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 0.0018759910710936035,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 10661031.551893825,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39337984,
+          "peak_rss_bytes": 39354368,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 0.001867249859964898,
+          "items": 20,
+          "bytes": null,
+          "throughput_per_second": 10710939.349260937,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 39337984,
+          "peak_rss_bytes": 39354368,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 0.0018471288463669609,
+        "p50_ms": 0.001862822406475555,
+        "p95_ms": 0.0019135795092527488,
+        "max_ms": 0.0019245599645908707,
+        "mean_ms": 0.0018708658012844676,
+        "throughput_p50": 10736457.168129217,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 0
+      },
+      "details": {
+        "batch_iterations": 26779,
+        "batch_elapsed_ms": 50.002458,
+        "durable_rewrite": false
+      },
+      "notes": [
+        "Measures atomic session serialization and disk sync."
+      ]
+    },
+    {
+      "area": "Tabs and session restore",
+      "scenario": "native GPUI tab open, switch, close, and restore-render measurement",
+      "boundary": "windows_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Tabs and session restore",
+      "scenario": "native SwiftUI tab open, switch, close, and restore-render measurement",
+      "boundary": "macos_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Directory watch and refresh",
+      "scenario": "Swift DispatchSource event-to-refresh and frame-stall measurement",
+      "boundary": "macos_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Column search",
+      "scenario": "search_directory_10000",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.010541,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 948676596.148373,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 42532864,
+          "peak_rss_bytes": 42565632,
+          "peak_rss_delta_bytes": 32768,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.00825,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 1212121212.121212,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 42549248,
+          "peak_rss_bytes": 42565632,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.008875000000000001,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 1126760563.3802817,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 42549248,
+          "peak_rss_bytes": 42565632,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.007916,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 1263264274.8863063,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 42549248,
+          "peak_rss_bytes": 42565632,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.00775,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 1290322580.6451612,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 42549248,
+          "peak_rss_bytes": 42565632,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 0.007625,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 1311475409.8360655,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 42549248,
+          "peak_rss_bytes": 42565632,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 0.007666999999999999,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 1304291117.777488,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 42549248,
+          "peak_rss_bytes": 42565632,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 0.007583,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 1318739285.2433074,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 42549248,
+          "peak_rss_bytes": 42565632,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 0.007708,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 1297353399.0659056,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 42549248,
+          "peak_rss_bytes": 42565632,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 0.007542,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 1325908247.1492972,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 42549248,
+          "peak_rss_bytes": 42565632,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 0.007542,
+        "p50_ms": 0.007729,
+        "p95_ms": 0.0097913,
+        "max_ms": 0.010541,
+        "mean_ms": 0.0081457,
+        "throughput_p50": 1293837989.8555334,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 32768,
+        "cpu_ms_p50": 0
+      },
+      "details": {
+        "matched_entries": 100,
+        "truncated": false
+      },
+      "notes": [
+        "Recursive name search uses the same Core entry point as the column search.",
+        "Throughput uses the fixture entry count and is therefore a lower bound."
+      ]
+    },
+    {
+      "area": "Global name search",
+      "scenario": "global_name_search_10000",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.04125,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 242424242.42424244,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 66977792,
+          "peak_rss_bytes": 67010560,
+          "peak_rss_delta_bytes": 32768,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.048708999999999995,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 205300868.42267343,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 66994176,
+          "peak_rss_bytes": 67010560,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.036833,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 271495669.6440692,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 66994176,
+          "peak_rss_bytes": 67010560,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.041625,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 240240240.24024022,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 66994176,
+          "peak_rss_bytes": 67010560,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.040666,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 245905670.58476368,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 66994176,
+          "peak_rss_bytes": 67010560,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 0.04075,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 245398773.00613496,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 66994176,
+          "peak_rss_bytes": 67010560,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 0.034834,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 287075845.4383648,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 66994176,
+          "peak_rss_bytes": 67010560,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 0.03625,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 275862068.9655172,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 66994176,
+          "peak_rss_bytes": 67010560,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 0.034792000000000003,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 287422395.95309263,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 66994176,
+          "peak_rss_bytes": 67010560,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 0.036125,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 276816608.99653983,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 66994176,
+          "peak_rss_bytes": 67010560,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 0.034792000000000003,
+        "p50_ms": 0.0387495,
+        "p95_ms": 0.04552119999999999,
+        "max_ms": 0.048708999999999995,
+        "mean_ms": 0.0391834,
+        "throughput_p50": 258700670.11441642,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 32768,
+        "cpu_ms_p50": 0
+      },
+      "details": {
+        "matched_entries": 100,
+        "truncated": false
+      },
+      "notes": [
+        "Measures the production indexed single-root query and ranking path.",
+        "The persistent name index is built before timing; the timed query does not walk the root."
+      ]
+    },
+    {
+      "area": "Global name search",
+      "scenario": "global_name_search_multi_root",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.088333,
+          "items": 20000,
+          "bytes": null,
+          "throughput_per_second": 226415948.7394292,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 70549504,
+          "peak_rss_bytes": 70582272,
+          "peak_rss_delta_bytes": 32768,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.083583,
+          "items": 20000,
+          "bytes": null,
+          "throughput_per_second": 239283107.80900422,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 70565888,
+          "peak_rss_bytes": 70582272,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.08433399999999999,
+          "items": 20000,
+          "bytes": null,
+          "throughput_per_second": 237152275.47608322,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 70565888,
+          "peak_rss_bytes": 70582272,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.068958,
+          "items": 20000,
+          "bytes": null,
+          "throughput_per_second": 290031613.44586563,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 70565888,
+          "peak_rss_bytes": 70582272,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.081166,
+          "items": 20000,
+          "bytes": null,
+          "throughput_per_second": 246408594.73178422,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 70565888,
+          "peak_rss_bytes": 70582272,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 0.0745,
+          "items": 20000,
+          "bytes": null,
+          "throughput_per_second": 268456375.8389262,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 70565888,
+          "peak_rss_bytes": 70582272,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 0.07258300000000001,
+          "items": 20000,
+          "bytes": null,
+          "throughput_per_second": 275546615.5986939,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 70565888,
+          "peak_rss_bytes": 70582272,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 0.067375,
+          "items": 20000,
+          "bytes": null,
+          "throughput_per_second": 296846011.13172543,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 70565888,
+          "peak_rss_bytes": 70582272,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 0.068334,
+          "items": 20000,
+          "bytes": null,
+          "throughput_per_second": 292680071.41393745,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 70565888,
+          "peak_rss_bytes": 70582272,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 0.067375,
+          "items": 20000,
+          "bytes": null,
+          "throughput_per_second": 296846011.13172543,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 70565888,
+          "peak_rss_bytes": 70582272,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 0.067375,
+        "p50_ms": 0.07354150000000001,
+        "p95_ms": 0.08653344999999998,
+        "max_ms": 0.088333,
+        "mean_ms": 0.0756541,
+        "throughput_p50": 272001495.7188101,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 32768,
+        "cpu_ms_p50": 0
+      },
+      "details": {
+        "matched_entries": 200,
+        "truncated": false
+      },
+      "notes": [
+        "Measures normalization, indexed lookup, de-duplication, and ranking for two roots."
+      ]
+    },
+    {
+      "area": "Column search",
+      "scenario": "GPUI search-field feedback and frame-stall measurement",
+      "boundary": "windows_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Column search",
+      "scenario": "SwiftUI search-field feedback and frame-stall measurement",
+      "boundary": "macos_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Global name search",
+      "scenario": "name_index_cold_build_10000",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 190.572042,
+          "items": 10100,
+          "bytes": null,
+          "throughput_per_second": 52998.33015380084,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 69566464,
+          "peak_rss_bytes": 70860800,
+          "peak_rss_delta_bytes": 1294336,
+          "cpu_ms": 102,
+          "read_bytes": 0,
+          "written_bytes": 638976
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 166.725917,
+          "items": 10100,
+          "bytes": null,
+          "throughput_per_second": 60578.464234807594,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 70598656,
+          "peak_rss_bytes": 70909952,
+          "peak_rss_delta_bytes": 311296,
+          "cpu_ms": 101,
+          "read_bytes": 0,
+          "written_bytes": 638976
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 180.188375,
+          "items": 10100,
+          "bytes": null,
+          "throughput_per_second": 56052.450664478216,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 70647808,
+          "peak_rss_bytes": 70909952,
+          "peak_rss_delta_bytes": 262144,
+          "cpu_ms": 105,
+          "read_bytes": 4096,
+          "written_bytes": 638976
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 164.105041,
+          "items": 10100,
+          "bytes": null,
+          "throughput_per_second": 61545.94605049335,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 70647808,
+          "peak_rss_bytes": 71024640,
+          "peak_rss_delta_bytes": 376832,
+          "cpu_ms": 99,
+          "read_bytes": 0,
+          "written_bytes": 638976
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 195.522084,
+          "items": 10100,
+          "bytes": null,
+          "throughput_per_second": 51656.568881497806,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 70762496,
+          "peak_rss_bytes": 71516160,
+          "peak_rss_delta_bytes": 753664,
+          "cpu_ms": 101,
+          "read_bytes": 0,
+          "written_bytes": 638976
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 164.105041,
+        "p50_ms": 180.188375,
+        "p95_ms": 194.5320756,
+        "max_ms": 195.522084,
+        "mean_ms": 179.4226918,
+        "throughput_p50": 56052.450664478216,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 1294336,
+        "cpu_ms_p50": 101
+      },
+      "details": {
+        "expected_files": 10000,
+        "indexed_entries": 10100,
+        "index_bytes": 576468,
+        "provider": "notify",
+        "coverage": "complete"
+      },
+      "notes": [
+        "Each sample creates a new Tantivy name index for the same fixed tree.",
+        "Build time includes traversal, metadata reads, document writes, and commit."
+      ]
+    },
+    {
+      "area": "Global name search",
+      "scenario": "name_index_warm_query_10000",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.045291,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 220794418.31710497,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 71925760,
+          "peak_rss_bytes": 71942144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.037,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 270270270.2702703,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 71925760,
+          "peak_rss_bytes": 71942144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.064292,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 155540347.16605487,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 71925760,
+          "peak_rss_bytes": 71942144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.050291999999999996,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 198838781.51594687,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 71925760,
+          "peak_rss_bytes": 71942144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.04425,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 225988700.56497177,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 71925760,
+          "peak_rss_bytes": 71942144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 0.049499999999999995,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 202020202.02020204,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 71925760,
+          "peak_rss_bytes": 71942144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 0.036875000000000005,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 271186440.6779661,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 71925760,
+          "peak_rss_bytes": 71942144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 0.039291,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 254511211.2188542,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 71925760,
+          "peak_rss_bytes": 71942144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 0.040458,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 247169904.59241685,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 71925760,
+          "peak_rss_bytes": 71942144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 0.0725,
+          "items": 10000,
+          "bytes": null,
+          "throughput_per_second": 137931034.4827586,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 71925760,
+          "peak_rss_bytes": 71942144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 0.036875000000000005,
+        "p50_ms": 0.0447705,
+        "p95_ms": 0.06880639999999999,
+        "max_ms": 0.0725,
+        "mean_ms": 0.0479749,
+        "throughput_p50": 223391559.44103837,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 0
+      },
+      "details": {
+        "matched_entries": 100,
+        "truncated": false,
+        "partial": false,
+        "indexed_entries": 10100,
+        "index_bytes": 576468,
+        "provider": "notify",
+        "coverage": "complete"
+      },
+      "notes": [
+        "Measures indexed candidate lookup, metadata validation, ranking, and result cap.",
+        "The query does not traverse the selected root."
+      ]
+    },
+    {
+      "area": "Global name search",
+      "scenario": "name_index_incremental_update_to_query",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 108.473666,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 9.218827360365971,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 71925760,
+          "peak_rss_bytes": 72171520,
+          "peak_rss_delta_bytes": 245760,
+          "cpu_ms": 17,
+          "read_bytes": 0,
+          "written_bytes": 77824
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 298.52154199999995,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 3.34984200235707,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 72155136,
+          "peak_rss_bytes": 73039872,
+          "peak_rss_delta_bytes": 884736,
+          "cpu_ms": 76,
+          "read_bytes": 0,
+          "written_bytes": 200704
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 362.42775,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 2.759170620903063,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 73023488,
+          "peak_rss_bytes": 75169792,
+          "peak_rss_delta_bytes": 2146304,
+          "cpu_ms": 115,
+          "read_bytes": 0,
+          "written_bytes": 221184
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 368.813625,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 2.711396575980619,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 75153408,
+          "peak_rss_bytes": 75972608,
+          "peak_rss_delta_bytes": 819200,
+          "cpu_ms": 102,
+          "read_bytes": 0,
+          "written_bytes": 208896
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 338.92029099999996,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 2.9505462687095356,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 75956224,
+          "peak_rss_bytes": 76152832,
+          "peak_rss_delta_bytes": 196608,
+          "cpu_ms": 107,
+          "read_bytes": 4096,
+          "written_bytes": 208896
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 108.473666,
+        "p50_ms": 338.92029099999996,
+        "p95_ms": 367.53645,
+        "max_ms": 368.813625,
+        "mean_ms": 295.4313748,
+        "throughput_p50": 2.9505462687095356,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 2146304,
+        "cpu_ms_p50": 102
+      },
+      "details": {
+        "query": "nameindexzebra0004",
+        "indexed_entries": 10100,
+        "index_bytes": 576468
+      },
+      "notes": [
+        "Writes a uniquely named file, waits for the index watcher, then queries the name.",
+        "The result is an end-to-end freshness latency inside the Core boundary."
+      ]
+    },
+    {
+      "area": "Global content search",
+      "scenario": "cold_content_index_build",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 503.570917,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 992.9088101011203,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 76103680,
+          "peak_rss_bytes": 102612992,
+          "peak_rss_delta_bytes": 26509312,
+          "cpu_ms": 240,
+          "read_bytes": 0,
+          "written_bytes": 425984
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 305.568,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 1636.2969944496806,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 101089280,
+          "peak_rss_bytes": 103858176,
+          "peak_rss_delta_bytes": 2768896,
+          "cpu_ms": 156,
+          "read_bytes": 4096,
+          "written_bytes": 278528
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 335.376125,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 1490.8634298282263,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 103399424,
+          "peak_rss_bytes": 104906752,
+          "peak_rss_delta_bytes": 1507328,
+          "cpu_ms": 133,
+          "read_bytes": 0,
+          "written_bytes": 274432
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 378.731208,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 1320.1975159121296,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 104448000,
+          "peak_rss_bytes": 106921984,
+          "peak_rss_delta_bytes": 2473984,
+          "cpu_ms": 141,
+          "read_bytes": 4096,
+          "written_bytes": 278528
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 496.756417,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 1006.5295241067817,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 106528768,
+          "peak_rss_bytes": 110149632,
+          "peak_rss_delta_bytes": 3620864,
+          "cpu_ms": 216,
+          "read_bytes": 4096,
+          "written_bytes": 286720
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 305.568,
+        "p50_ms": 378.731208,
+        "p95_ms": 502.20801700000004,
+        "max_ms": 503.570917,
+        "mean_ms": 404.0005334,
+        "throughput_p50": 1320.1975159121296,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 26509312,
+        "cpu_ms_p50": 156
+      },
+      "details": {
+        "index_bytes": 96605,
+        "expected_documents": 500
+      },
+      "notes": [
+        "Each sample creates a new isolated Tantivy index.",
+        "Build time includes index creation, traversal, tokenization, and writer commit."
+      ]
+    },
+    {
+      "area": "Global content search",
+      "scenario": "warm_content_query",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.021779676099259904,
+          "items": 50,
+          "bytes": null,
+          "throughput_per_second": 2295718.2545841006,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 114933760,
+          "peak_rss_bytes": 114950144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.02137115548910722,
+          "items": 50,
+          "bytes": null,
+          "throughput_per_second": 2339602.087752568,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 114933760,
+          "peak_rss_bytes": 114950144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.021244796091758708,
+          "items": 50,
+          "bytes": null,
+          "throughput_per_second": 2353517.528906574,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 114933760,
+          "peak_rss_bytes": 114950144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.021030050042052145,
+          "items": 50,
+          "bytes": null,
+          "throughput_per_second": 2377550.215050317,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 114933760,
+          "peak_rss_bytes": 114950144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.02191148357424442,
+          "items": 50,
+          "bytes": null,
+          "throughput_per_second": 2281908.47190155,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 114933760,
+          "peak_rss_bytes": 114950144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 0.02238083534675615,
+          "items": 50,
+          "bytes": null,
+          "throughput_per_second": 2234054.2354799523,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 114933760,
+          "peak_rss_bytes": 114950144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 0.022121701017249005,
+          "items": 50,
+          "bytes": null,
+          "throughput_per_second": 2260224.0198894916,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 114933760,
+          "peak_rss_bytes": 114950144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 0.021939017105263157,
+          "items": 50,
+          "bytes": null,
+          "throughput_per_second": 2279044.6700552064,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 114933760,
+          "peak_rss_bytes": 114950144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 0.022046698545614807,
+          "items": 50,
+          "bytes": null,
+          "throughput_per_second": 2267913.261323439,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 114933760,
+          "peak_rss_bytes": 114950144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 0.021910954007884363,
+          "items": 50,
+          "bytes": null,
+          "throughput_per_second": 2281963.623400796,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 114933760,
+          "peak_rss_bytes": 114950144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 0.021030050042052145,
+        "p50_ms": 0.02191121879106439,
+        "p95_ms": 0.022264224898477934,
+        "max_ms": 0.02238083534675615,
+        "mean_ms": 0.021773636731918986,
+        "throughput_p50": 2281936.047651173,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 0
+      },
+      "details": {
+        "documents_scanned": 500,
+        "total_matches": 50,
+        "partial": false,
+        "truncated": true,
+        "index_bytes": 102795,
+        "batch_iterations": 2283,
+        "batch_elapsed_ms": 50.019084
+      },
+      "notes": [
+        "Measures cached indexed lookup plus exact line verification amortized to one query.",
+        "Each batch runs until at least 50 ms have elapsed; the query returns at most 50 files."
+      ]
+    },
+    {
+      "area": "Global content search",
+      "scenario": "incremental_update_to_query",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 49.158666,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 20.34229325913767,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 114933760,
+          "peak_rss_bytes": 115146752,
+          "peak_rss_delta_bytes": 212992,
+          "cpu_ms": 91,
+          "read_bytes": 0,
+          "written_bytes": 4096
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 48.654792,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 20.552960127750623,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 115081216,
+          "peak_rss_bytes": 115163136,
+          "peak_rss_delta_bytes": 81920,
+          "cpu_ms": 90,
+          "read_bytes": 0,
+          "written_bytes": 4096
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 49.422291,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 20.233784791562982,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 115081216,
+          "peak_rss_bytes": 115163136,
+          "peak_rss_delta_bytes": 81920,
+          "cpu_ms": 93,
+          "read_bytes": 0,
+          "written_bytes": 4096
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 50.477083,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 19.810970455642217,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 115081216,
+          "peak_rss_bytes": 115179520,
+          "peak_rss_delta_bytes": 98304,
+          "cpu_ms": 94,
+          "read_bytes": 0,
+          "written_bytes": 4096
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 56.265209,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 17.77297228203667,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 115097600,
+          "peak_rss_bytes": 115179520,
+          "peak_rss_delta_bytes": 81920,
+          "cpu_ms": 107,
+          "read_bytes": 0,
+          "written_bytes": 4096
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 48.654792,
+        "p50_ms": 49.422291,
+        "p95_ms": 55.10758379999999,
+        "max_ms": 56.265209,
+        "mean_ms": 50.7956082,
+        "throughput_p50": 20.233784791562982,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 212992,
+        "cpu_ms_p50": 93
+      },
+      "details": {
+        "query": "zebrafruit0004",
+        "index_bytes": 102795
+      },
+      "notes": [
+        "Writes a unique token, waits for watcher/index refresh, then queries the token.",
+        "The result is an end-to-end freshness latency inside the Core boundary."
+      ]
+    },
+    {
+      "area": "Global content search",
+      "scenario": "GPUI result-card rendering and frame-stall measurement",
+      "boundary": "windows_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Global content search",
+      "scenario": "SwiftUI result-card rendering and frame-stall measurement",
+      "boundary": "macos_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "text_open_1mib",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.037583000000000005,
+          "items": null,
+          "bytes": 1048576,
+          "throughput_per_second": 26607.77479179416,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 115163136,
+          "peak_rss_bytes": 115179520,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.027667,
+          "items": null,
+          "bytes": 1048576,
+          "throughput_per_second": 36144.14284165251,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 115163136,
+          "peak_rss_bytes": 115179520,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.024167,
+          "items": null,
+          "bytes": 1048576,
+          "throughput_per_second": 41378.739603591675,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 115163136,
+          "peak_rss_bytes": 115179520,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.025084,
+          "items": null,
+          "bytes": 1048576,
+          "throughput_per_second": 39866.050071758895,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 115163136,
+          "peak_rss_bytes": 115179520,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.024,
+          "items": null,
+          "bytes": 1048576,
+          "throughput_per_second": 41666.666666666664,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 115163136,
+          "peak_rss_bytes": 115179520,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 0.024,
+        "p50_ms": 0.025084,
+        "p95_ms": 0.0355998,
+        "max_ms": 0.037583000000000005,
+        "mean_ms": 0.027700199999999998,
+        "throughput_p50": 39866.050071758895,
+        "throughput_unit": "MiB/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 0
+      },
+      "details": {
+        "language": "text",
+        "line_ending": "lf"
+      },
+      "notes": [
+        "Measures Core file read, UTF-8 decoding, language detection, and SHA-256.",
+        "Native preview and editor rendering are excluded."
+      ]
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "text_open_8mib",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.056125,
+          "items": null,
+          "bytes": 8388608,
+          "throughput_per_second": 142538.97550111357,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.023333,
+          "items": null,
+          "bytes": 8388608,
+          "throughput_per_second": 342862.0408862984,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.02325,
+          "items": null,
+          "bytes": 8388608,
+          "throughput_per_second": 344086.0215053764,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.023791999999999997,
+          "items": null,
+          "bytes": 8388608,
+          "throughput_per_second": 336247.47814391396,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.02125,
+          "items": null,
+          "bytes": 8388608,
+          "throughput_per_second": 376470.5882352941,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 0.02125,
+        "p50_ms": 0.023333,
+        "p95_ms": 0.04965839999999999,
+        "max_ms": 0.056125,
+        "mean_ms": 0.02955,
+        "throughput_p50": 342862.0408862984,
+        "throughput_unit": "MiB/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 0
+      },
+      "details": {
+        "language": "text",
+        "line_ending": "lf"
+      },
+      "notes": [
+        "Measures Core file read, UTF-8 decoding, language detection, and SHA-256.",
+        "Native preview and editor rendering are excluded."
+      ]
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "text_open_100mib",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.019291,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 51837.64449743404,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.026,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 38461.53846153846,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.020832999999999997,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 48000.7680122882,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.020125,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 49689.44099378882,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.020417,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 48978.79218298476,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 0.019291,
+        "p50_ms": 0.020417,
+        "p95_ms": 0.0249666,
+        "max_ms": 0.026,
+        "mean_ms": 0.021333199999999997,
+        "throughput_p50": 48978.79218298476,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 0
+      },
+      "details": {
+        "expected_result": "rejected",
+        "declared_file_bytes": 104857600
+      },
+      "notes": [
+        "Measures Core file read, UTF-8 decoding, language detection, and SHA-256.",
+        "The editor deliberately rejects files larger than 8 MiB."
+      ]
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "text_preview_100mib_prefix",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.022584,
+          "items": 6001,
+          "bytes": null,
+          "throughput_per_second": 265719093.16330147,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.0205,
+          "items": 6001,
+          "bytes": null,
+          "throughput_per_second": 292731707.31707317,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.024375,
+          "items": 6001,
+          "bytes": null,
+          "throughput_per_second": 246194871.7948718,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.024958,
+          "items": 6001,
+          "bytes": null,
+          "throughput_per_second": 240443945.8289927,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.02175,
+          "items": 6001,
+          "bytes": null,
+          "throughput_per_second": 275908045.9770115,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 0.0205,
+        "p50_ms": 0.022584,
+        "p95_ms": 0.0248414,
+        "max_ms": 0.024958,
+        "mean_ms": 0.022833400000000004,
+        "throughput_p50": 265719093.16330147,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 0
+      },
+      "details": {
+        "source_bytes": 104857600,
+        "preview_chars": 6001
+      },
+      "notes": [
+        "Measures the bounded text-preview read, binary check, UTF-8 decoding, and excerpt construction.",
+        "Only the first 64 KiB is read even when the source file is 100 MiB."
+      ]
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "log_preview_100mib_tail",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.054625,
+          "items": 6008,
+          "bytes": null,
+          "throughput_per_second": 109986270.0228833,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.057290999999999995,
+          "items": 6008,
+          "bytes": null,
+          "throughput_per_second": 104868129.37459636,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.055208,
+          "items": 6008,
+          "bytes": null,
+          "throughput_per_second": 108824807.99884075,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.056833999999999996,
+          "items": 6008,
+          "bytes": null,
+          "throughput_per_second": 105711369.95460464,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.057874999999999996,
+          "items": 6008,
+          "bytes": null,
+          "throughput_per_second": 103809935.2051836,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 131989504,
+          "peak_rss_bytes": 132005888,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 0.054625,
+        "p50_ms": 0.056833999999999996,
+        "p95_ms": 0.057758199999999996,
+        "max_ms": 0.057874999999999996,
+        "mean_ms": 0.0563666,
+        "throughput_p50": 105711369.95460464,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 0
+      },
+      "details": {
+        "source_bytes": 104857600,
+        "preview_chars": 6008
+      },
+      "notes": [
+        "Measures seeking to the log tail and constructing a bounded final excerpt.",
+        "Only the final 64 KiB is read."
+      ]
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "image_preview_3200x2000_thumbnail",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 80.791541,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 12.377533435090687,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 182992896,
+          "peak_rss_bytes": 183009280,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 83,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 79.99549999999999,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 12.500703164553007,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 182992896,
+          "peak_rss_bytes": 183009280,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 81,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 81.312708,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 12.298200669937103,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 182992896,
+          "peak_rss_bytes": 183009280,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 83,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 80.016208,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 12.497468012980569,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 182992896,
+          "peak_rss_bytes": 183009280,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 82,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 80.879959,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 12.364002311128768,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 182992896,
+          "peak_rss_bytes": 183009280,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 82,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 79.99549999999999,
+        "p50_ms": 80.791541,
+        "p95_ms": 81.22615819999999,
+        "max_ms": 81.312708,
+        "mean_ms": 80.5991832,
+        "throughput_p50": 12.377533435090687,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 82
+      },
+      "details": {
+        "source_bytes": 8805015,
+        "source_width": 3200,
+        "source_height": 2000,
+        "preview_width": 640,
+        "preview_height": 400,
+        "preview_bytes": 1024000
+      },
+      "notes": [
+        "Measures first-frame decode, bounded resize, and BGRA conversion for the preview pane.",
+        "Animated images intentionally keep only the first frame."
+      ]
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "GPUI image validation, layout, paint, and scroll-stall measurement",
+      "boundary": "windows_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "Quick Look, SwiftUI preview, NSTextView, and scroll-stall measurement",
+      "boundary": "macos_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "File operations",
+      "scenario": "create_100_files",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 5.711417,
+          "items": 100,
+          "bytes": null,
+          "throughput_per_second": 17508.78985022456,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 182992896,
+          "peak_rss_bytes": 183009280,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 6,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 5.619583,
+          "items": 100,
+          "bytes": null,
+          "throughput_per_second": 17794.914676053366,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 182992896,
+          "peak_rss_bytes": 183009280,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 6,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 5.733791999999999,
+          "items": 100,
+          "bytes": null,
+          "throughput_per_second": 17440.465227898047,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 182992896,
+          "peak_rss_bytes": 183009280,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 6,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 17.469583,
+          "items": 100,
+          "bytes": null,
+          "throughput_per_second": 5724.235089068811,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 182992896,
+          "peak_rss_bytes": 183009280,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 10,
+          "read_bytes": 0,
+          "written_bytes": 16384
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 42.210667,
+          "items": 100,
+          "bytes": null,
+          "throughput_per_second": 2369.0694108197818,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 182992896,
+          "peak_rss_bytes": 183042048,
+          "peak_rss_delta_bytes": 49152,
+          "cpu_ms": 12,
+          "read_bytes": 0,
+          "written_bytes": 32768
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 52.763166,
+          "items": 100,
+          "bytes": null,
+          "throughput_per_second": 1895.2615542441104,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183009280,
+          "peak_rss_bytes": 183156736,
+          "peak_rss_delta_bytes": 147456,
+          "cpu_ms": 16,
+          "read_bytes": 0,
+          "written_bytes": 36864
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 46.402084,
+          "items": 100,
+          "bytes": null,
+          "throughput_per_second": 2155.0756211725316,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183140352,
+          "peak_rss_bytes": 183238656,
+          "peak_rss_delta_bytes": 98304,
+          "cpu_ms": 16,
+          "read_bytes": 0,
+          "written_bytes": 36864
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 45.912124999999996,
+          "items": 100,
+          "bytes": null,
+          "throughput_per_second": 2178.0738748206495,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183222272,
+          "peak_rss_bytes": 183336960,
+          "peak_rss_delta_bytes": 114688,
+          "cpu_ms": 18,
+          "read_bytes": 4096,
+          "written_bytes": 40960
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 47.178540999999996,
+          "items": 100,
+          "bytes": null,
+          "throughput_per_second": 2119.6077258938553,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183320576,
+          "peak_rss_bytes": 183369728,
+          "peak_rss_delta_bytes": 49152,
+          "cpu_ms": 20,
+          "read_bytes": 0,
+          "written_bytes": 40960
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 81.627875,
+          "items": 100,
+          "bytes": null,
+          "throughput_per_second": 1225.071704978232,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183353344,
+          "peak_rss_bytes": 184582144,
+          "peak_rss_delta_bytes": 1228800,
+          "cpu_ms": 38,
+          "read_bytes": 0,
+          "written_bytes": 53248
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 5.619583,
+        "p50_ms": 44.061396,
+        "p95_ms": 68.63875594999996,
+        "max_ms": 81.627875,
+        "mean_ms": 35.062883299999996,
+        "throughput_p50": 2273.571642820216,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 1228800,
+        "cpu_ms_p50": 12
+      },
+      "details": null,
+      "notes": [
+        "Measures Core create-file calls, including filesystem metadata updates."
+      ]
+    },
+    {
+      "area": "File operations",
+      "scenario": "rename_file",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.271125,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 3688.3356385431075,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 184582144,
+          "peak_rss_bytes": 184598528,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 8,
+          "read_bytes": 0,
+          "written_bytes": 28672
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 1.74625,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 572.655690765927,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 184565760,
+          "peak_rss_bytes": 184582144,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 3,
+          "read_bytes": 0,
+          "written_bytes": 53248
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 3.7582090000000004,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 266.0841906344219,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 184565760,
+          "peak_rss_bytes": 184598528,
+          "peak_rss_delta_bytes": 32768,
+          "cpu_ms": 3,
+          "read_bytes": 0,
+          "written_bytes": 12288
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 3.320875,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 301.1254563932698,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 184582144,
+          "peak_rss_bytes": 184598528,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 5,
+          "read_bytes": 4096,
+          "written_bytes": 4096
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.33149999999999996,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 3016.5912518853697,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 184549376,
+          "peak_rss_bytes": 184565760,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 3,
+          "read_bytes": 0,
+          "written_bytes": 20480
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 0.751,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 1331.5579227696403,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 184467456,
+          "peak_rss_bytes": 184483840,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 0.20641600000000002,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 4844.5856910317025,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183533568,
+          "peak_rss_bytes": 183549952,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 0.17441700000000002,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 5733.386080485274,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183533568,
+          "peak_rss_bytes": 183549952,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 0.46675,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 2142.4745581146226,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183533568,
+          "peak_rss_bytes": 183549952,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 0.36325,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 2752.9249827942185,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183533568,
+          "peak_rss_bytes": 183549952,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 0.17441700000000002,
+        "p50_ms": 0.41500000000000004,
+        "p95_ms": 3.5614087,
+        "max_ms": 3.7582090000000004,
+        "mean_ms": 1.1389792,
+        "throughput_p50": 2447.6997704544206,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 32768,
+        "cpu_ms_p50": 1
+      },
+      "details": null,
+      "notes": [
+        "Measures one Core rename operation."
+      ]
+    },
+    {
+      "area": "File operations",
+      "scenario": "copy_small_file_tree",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 14.252209,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 70164.56185844594,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 14,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 14.411375000000001,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 69389.63145431994,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 15,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 19.0585,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 52470.02649736338,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 19,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 13.505417000000001,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 74044.36308778913,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 14,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 13.963750000000001,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 71614.000537105,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 15,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 20.088417,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 49779.93039471452,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 16,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 13.249042000000001,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 75477.15525394212,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 13,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 11.98025,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 83470.71221385196,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 12,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 11.803417,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 84721.22945414875,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 12,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 12.620125,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 79238.51784352375,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 13,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 11.803417,
+        "p50_ms": 13.734583500000001,
+        "p95_ms": 19.62495435,
+        "max_ms": 20.088417,
+        "mean_ms": 14.4932502,
+        "throughput_p50": 72829.18181244706,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 14
+      },
+      "details": null,
+      "notes": [
+        "Copies the full fixture tree through the Core transfer implementation.",
+        "Destination cleanup occurs after measurement."
+      ]
+    },
+    {
+      "area": "File operations",
+      "scenario": "move_small_file_tree",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.368292,
+          "items": 100,
+          "bytes": null,
+          "throughput_per_second": 271523.6822955698,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.28125,
+          "items": 100,
+          "bytes": null,
+          "throughput_per_second": 355555.55555555556,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.33799999999999997,
+          "items": 100,
+          "bytes": null,
+          "throughput_per_second": 295857.9881656805,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.319167,
+          "items": 100,
+          "bytes": null,
+          "throughput_per_second": 313315.599670392,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.31404099999999996,
+          "items": 100,
+          "bytes": null,
+          "throughput_per_second": 318429.75917157315,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 0.28125,
+        "p50_ms": 0.319167,
+        "p95_ms": 0.3622336,
+        "max_ms": 0.368292,
+        "mean_ms": 0.32415,
+        "throughput_p50": 313315.599670392,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 1
+      },
+      "details": null,
+      "notes": [
+        "Moves a precreated 100-file tree through the Core transfer implementation."
+      ]
+    },
+    {
+      "area": "File operations",
+      "scenario": "copy_large_file",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.291791,
+          "items": null,
+          "bytes": 67108864,
+          "throughput_per_second": 219335.07202072715,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.350167,
+          "items": null,
+          "bytes": 67108864,
+          "throughput_per_second": 182769.93548792432,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.508125,
+          "items": null,
+          "bytes": 67108864,
+          "throughput_per_second": 125953.25953259533,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.46525,
+          "items": null,
+          "bytes": 67108864,
+          "throughput_per_second": 137560.45137023105,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.41025,
+          "items": null,
+          "bytes": 67108864,
+          "throughput_per_second": 156002.43753808652,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 183566336,
+          "peak_rss_bytes": 183582720,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 0.291791,
+        "p50_ms": 0.41025,
+        "p95_ms": 0.49955000000000005,
+        "max_ms": 0.508125,
+        "mean_ms": 0.40511660000000005,
+        "throughput_p50": 156002.43753808652,
+        "throughput_unit": "MiB/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 1
+      },
+      "details": null,
+      "notes": [
+        "Measures one large-file copy through the Core transfer implementation."
+      ]
+    },
+    {
+      "area": "File operations",
+      "scenario": "GPUI progress feedback, recycle-bin action, and Explorer clipboard integration",
+      "boundary": "windows_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "File operations",
+      "scenario": "SwiftUI progress feedback, Finder clipboard integration, and trash action",
+      "boundary": "macos_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Archive operations",
+      "scenario": "compress_zip",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 26.039625,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 19201.505398023204,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183746560,
+          "peak_rss_bytes": 183762944,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 26,
+          "read_bytes": 0,
+          "written_bytes": 110592
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 27.462291,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 18206.783986084774,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183746560,
+          "peak_rss_bytes": 183762944,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 28,
+          "read_bytes": 0,
+          "written_bytes": 110592
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 26.869833,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 18608.22878951276,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183746560,
+          "peak_rss_bytes": 183762944,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 27,
+          "read_bytes": 0,
+          "written_bytes": 110592
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 26.019791,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 19216.14205125629,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183746560,
+          "peak_rss_bytes": 183762944,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 26,
+          "read_bytes": 0,
+          "written_bytes": 110592
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 25.72675,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 19435.023856491785,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183746560,
+          "peak_rss_bytes": 183762944,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 27,
+          "read_bytes": 0,
+          "written_bytes": 110592
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 25.72675,
+        "p50_ms": 26.039625,
+        "p95_ms": 27.3437994,
+        "max_ms": 27.462291,
+        "mean_ms": 26.423658,
+        "throughput_p50": 19201.505398023204,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 27
+      },
+      "details": null,
+      "notes": [
+        "Compresses the deterministic text tree with the Core archive writer."
+      ]
+    },
+    {
+      "area": "Archive operations",
+      "scenario": "compress_tar_gz",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 12.787583,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 39100.430472279244,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183746560,
+          "peak_rss_bytes": 183762944,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 13,
+          "read_bytes": 0,
+          "written_bytes": 16384
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 12.727041999999999,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 39286.42649250313,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183746560,
+          "peak_rss_bytes": 183762944,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 13,
+          "read_bytes": 0,
+          "written_bytes": 16384
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 12.785124999999999,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 39107.94771267391,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183746560,
+          "peak_rss_bytes": 183762944,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 13,
+          "read_bytes": 0,
+          "written_bytes": 16384
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 12.920083,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 38699.44179151171,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183746560,
+          "peak_rss_bytes": 183762944,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 13,
+          "read_bytes": 0,
+          "written_bytes": 16384
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 13.2845,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 37637.84862057285,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183746560,
+          "peak_rss_bytes": 183762944,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 14,
+          "read_bytes": 0,
+          "written_bytes": 16384
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 12.727041999999999,
+        "p50_ms": 12.787583,
+        "p95_ms": 13.2116166,
+        "max_ms": 13.2845,
+        "mean_ms": 12.900866599999997,
+        "throughput_p50": 39100.430472279244,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 13
+      },
+      "details": null,
+      "notes": [
+        "Compresses the deterministic text tree with the Core archive writer."
+      ]
+    },
+    {
+      "area": "Archive operations",
+      "scenario": "extract_zip",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 56.035875,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 8922.85522444327,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183746560,
+          "peak_rss_bytes": 183844864,
+          "peak_rss_delta_bytes": 98304,
+          "cpu_ms": 54,
+          "read_bytes": 20480,
+          "written_bytes": 2048000
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 62.11125,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 8050.071444384069,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183828480,
+          "peak_rss_bytes": 183844864,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 54,
+          "read_bytes": 8192,
+          "written_bytes": 2048000
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 62.839042,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 7956.83677036324,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183828480,
+          "peak_rss_bytes": 183844864,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 54,
+          "read_bytes": 20480,
+          "written_bytes": 2048000
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 62.104167000000004,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 8050.98955759281,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183828480,
+          "peak_rss_bytes": 183844864,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 55,
+          "read_bytes": 40960,
+          "written_bytes": 2048000
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 57.627833,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 8676.363034507995,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183828480,
+          "peak_rss_bytes": 183844864,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 55,
+          "read_bytes": 61440,
+          "written_bytes": 2048000
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 56.035875,
+        "p50_ms": 62.104167000000004,
+        "p95_ms": 62.6934836,
+        "max_ms": 62.839042,
+        "mean_ms": 60.1436334,
+        "throughput_p50": 8050.98955759281,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 98304,
+        "cpu_ms_p50": 54
+      },
+      "details": null,
+      "notes": [
+        "Extracts a prepared archive with the Core archive reader."
+      ]
+    },
+    {
+      "area": "Archive operations",
+      "scenario": "extract_tar_gz",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 82.36441599999999,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 6070.582713777756,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183828480,
+          "peak_rss_bytes": 183844864,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 79,
+          "read_bytes": 69632,
+          "written_bytes": 2048000
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 81.936333,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 6102.298964245812,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183828480,
+          "peak_rss_bytes": 183844864,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 80,
+          "read_bytes": 110592,
+          "written_bytes": 2048000
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 80.97125,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 6175.03126109576,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183828480,
+          "peak_rss_bytes": 183844864,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 76,
+          "read_bytes": 118784,
+          "written_bytes": 2048000
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 76.12558399999999,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 6568.094111435651,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183828480,
+          "peak_rss_bytes": 183844864,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 76,
+          "read_bytes": 32768,
+          "written_bytes": 2048000
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 78.215166,
+          "items": 500,
+          "bytes": null,
+          "throughput_per_second": 6392.622116278574,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 183828480,
+          "peak_rss_bytes": 183844864,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 76,
+          "read_bytes": 69632,
+          "written_bytes": 2048000
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 76.12558399999999,
+        "p50_ms": 80.97125,
+        "p95_ms": 82.2787994,
+        "max_ms": 82.36441599999999,
+        "mean_ms": 79.9225498,
+        "throughput_p50": 6175.03126109576,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 76
+      },
+      "details": null,
+      "notes": [
+        "Extracts a prepared archive with the Core archive reader."
+      ]
+    },
+    {
+      "area": "Archive operations",
+      "scenario": "compress_large_file_zip",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 12.408375,
+          "items": null,
+          "bytes": 67108864,
+          "throughput_per_second": 5157.806723281655,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 183828480,
+          "peak_rss_bytes": 184139776,
+          "peak_rss_delta_bytes": 311296,
+          "cpu_ms": 28,
+          "read_bytes": 4096,
+          "written_bytes": 67129344
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 12.429791000000002,
+          "items": null,
+          "bytes": 67108864,
+          "throughput_per_second": 5148.920042179309,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 184123392,
+          "peak_rss_bytes": 185188352,
+          "peak_rss_delta_bytes": 1064960,
+          "cpu_ms": 29,
+          "read_bytes": 0,
+          "written_bytes": 67129344
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 11.948625,
+          "items": null,
+          "bytes": 67108864,
+          "throughput_per_second": 5356.264842188955,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 185171968,
+          "peak_rss_bytes": 185188352,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 28,
+          "read_bytes": 0,
+          "written_bytes": 67129344
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 12.379167,
+          "items": null,
+          "bytes": 67108864,
+          "throughput_per_second": 5169.97629969771,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 185171968,
+          "peak_rss_bytes": 185188352,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 28,
+          "read_bytes": 0,
+          "written_bytes": 67129344
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 12.049041,
+          "items": null,
+          "bytes": 67108864,
+          "throughput_per_second": 5311.626045591513,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 185171968,
+          "peak_rss_bytes": 185188352,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 27,
+          "read_bytes": 0,
+          "written_bytes": 67129344
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 11.948625,
+        "p50_ms": 12.379167,
+        "p95_ms": 12.425507800000002,
+        "max_ms": 12.429791000000002,
+        "mean_ms": 12.242999800000002,
+        "throughput_p50": 5169.97629969771,
+        "throughput_unit": "MiB/s",
+        "peak_rss_delta_bytes_max": 1064960,
+        "cpu_ms_p50": 28
+      },
+      "details": null,
+      "notes": [
+        "Compresses the large binary fixture with ZIP."
+      ]
+    },
+    {
+      "area": "Archive operations",
+      "scenario": "GPUI archive progress and frame-stall measurement",
+      "boundary": "windows_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Archive operations",
+      "scenario": "SwiftUI archive progress and frame-stall measurement",
+      "boundary": "macos_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "VCS and context menus",
+      "scenario": "git_clean_status",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.037375,
+          "items": 5000,
+          "bytes": null,
+          "throughput_per_second": 133779264.21404682,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 185188352,
+          "peak_rss_bytes": 185204736,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.028708,
+          "items": 5000,
+          "bytes": null,
+          "throughput_per_second": 174167479.44823742,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 185188352,
+          "peak_rss_bytes": 185204736,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.031,
+          "items": 5000,
+          "bytes": null,
+          "throughput_per_second": 161290322.58064514,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 185188352,
+          "peak_rss_bytes": 185204736,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.02425,
+          "items": 5000,
+          "bytes": null,
+          "throughput_per_second": 206185567.01030928,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 185188352,
+          "peak_rss_bytes": 185204736,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.025167000000000002,
+          "items": 5000,
+          "bytes": null,
+          "throughput_per_second": 198672865.26006278,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 185188352,
+          "peak_rss_bytes": 185204736,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 0.02425,
+        "p50_ms": 0.028708,
+        "p95_ms": 0.0361,
+        "max_ms": 0.037375,
+        "mean_ms": 0.0293,
+        "throughput_p50": 174167479.44823742,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 0
+      },
+      "details": {
+        "git_statuses": 0,
+        "svn_statuses": 0,
+        "svn_available": false
+      },
+      "notes": [
+        "Measures git and SVN discovery plus Git porcelain status."
+      ]
+    },
+    {
+      "area": "VCS and context menus",
+      "scenario": "git_dirty_status_100_files",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 126.05004100000001,
+          "items": 5000,
+          "bytes": null,
+          "throughput_per_second": 39666.785987003364,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 185204736,
+          "peak_rss_bytes": 185221120,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 3,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.0415,
+          "items": 5000,
+          "bytes": null,
+          "throughput_per_second": 120481927.71084337,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 185204736,
+          "peak_rss_bytes": 185221120,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.0305,
+          "items": 5000,
+          "bytes": null,
+          "throughput_per_second": 163934426.2295082,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 185204736,
+          "peak_rss_bytes": 185221120,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.029042000000000002,
+          "items": 5000,
+          "bytes": null,
+          "throughput_per_second": 172164451.48405758,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 185204736,
+          "peak_rss_bytes": 185221120,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.027416,
+          "items": 5000,
+          "bytes": null,
+          "throughput_per_second": 182375255.32535747,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 185204736,
+          "peak_rss_bytes": 185221120,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 0.027416,
+        "p50_ms": 0.0305,
+        "p95_ms": 100.8483328,
+        "max_ms": 126.05004100000001,
+        "mean_ms": 25.2356998,
+        "throughput_p50": 163934426.2295082,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 0
+      },
+      "details": {
+        "git_statuses": 100
+      },
+      "notes": [
+        "Measures Git status after 100 tracked files change."
+      ]
+    },
+    {
+      "area": "VCS and context menus",
+      "scenario": "apply_vcs_statuses",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.913917,
+          "items": 5001,
+          "bytes": null,
+          "throughput_per_second": 5472050.525375937,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186744832,
+          "peak_rss_bytes": 186761216,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.960459,
+          "items": 5001,
+          "bytes": null,
+          "throughput_per_second": 5206885.457890446,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186744832,
+          "peak_rss_bytes": 186761216,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.9932910000000001,
+          "items": 5001,
+          "bytes": null,
+          "throughput_per_second": 5034778.327801218,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186744832,
+          "peak_rss_bytes": 186761216,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 1.085542,
+          "items": 5001,
+          "bytes": null,
+          "throughput_per_second": 4606915.255236554,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186744832,
+          "peak_rss_bytes": 186761216,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 1.0855000000000001,
+          "items": 5001,
+          "bytes": null,
+          "throughput_per_second": 4607093.505297097,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186744832,
+          "peak_rss_bytes": 186761216,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 1.167375,
+          "items": 5001,
+          "bytes": null,
+          "throughput_per_second": 4283970.446514616,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186744832,
+          "peak_rss_bytes": 186761216,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 1.1685,
+          "items": 5001,
+          "bytes": null,
+          "throughput_per_second": 4279845.9563543005,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186744832,
+          "peak_rss_bytes": 186761216,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 1.297459,
+          "items": 5001,
+          "bytes": null,
+          "throughput_per_second": 3854457.0579879596,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186744832,
+          "peak_rss_bytes": 186761216,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 2,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 1.3033750000000002,
+          "items": 5001,
+          "bytes": null,
+          "throughput_per_second": 3836961.733959911,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186744832,
+          "peak_rss_bytes": 186761216,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 1.438,
+          "items": 5001,
+          "bytes": null,
+          "throughput_per_second": 3477746.8706536856,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186744832,
+          "peak_rss_bytes": 186761216,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 0.913917,
+        "p50_ms": 1.1264585,
+        "p95_ms": 1.37741875,
+        "max_ms": 1.438,
+        "mean_ms": 1.1413418,
+        "throughput_p50": 4445442.850875584,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 1
+      },
+      "details": null,
+      "notes": [
+        "Measures status indexing and assignment to loaded directory entries."
+      ]
+    },
+    {
+      "area": "VCS and context menus",
+      "scenario": "Windows native Shell context-menu and third-party extension latency",
+      "boundary": "windows_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "VCS and context menus",
+      "scenario": "AppKit menu latency and SVN fixture when svn is unavailable",
+      "boundary": "macos_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Sidebar and devices",
+      "scenario": "volume_enumeration",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.024417,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 40955.07228570258,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186826752,
+          "peak_rss_bytes": 186843136,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.025083,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 39867.63943706893,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186826752,
+          "peak_rss_bytes": 186843136,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.027,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 37037.03703703704,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186826752,
+          "peak_rss_bytes": 186843136,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.023916,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 41813.01220939957,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186826752,
+          "peak_rss_bytes": 186843136,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.023042,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 43399.01050256054,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186826752,
+          "peak_rss_bytes": 186843136,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 5,
+          "duration_ms": 0.024958,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 40067.31308598445,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186826752,
+          "peak_rss_bytes": 186843136,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 6,
+          "duration_ms": 0.023292,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 42933.1959471063,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186826752,
+          "peak_rss_bytes": 186843136,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 7,
+          "duration_ms": 0.023542,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 42477.27465805794,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186826752,
+          "peak_rss_bytes": 186843136,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 8,
+          "duration_ms": 0.024166,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 41380.451874534476,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186826752,
+          "peak_rss_bytes": 186843136,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 9,
+          "duration_ms": 0.022500000000000003,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 44444.444444444445,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 186826752,
+          "peak_rss_bytes": 186843136,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 10,
+        "min_ms": 0.022500000000000003,
+        "p50_ms": 0.024041,
+        "p95_ms": 0.026137349999999997,
+        "max_ms": 0.027,
+        "mean_ms": 0.0241916,
+        "throughput_p50": 41596.73204196702,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 0
+      },
+      "details": {
+        "volumes": 1,
+        "portable_devices": 0,
+        "volume_kinds": [
+          "Fixed"
+        ]
+      },
+      "notes": [
+        "Measures Core volume and portable-device enumeration.",
+        "External devices are reported only when present in the environment."
+      ]
+    },
+    {
+      "area": "Sidebar and devices",
+      "scenario": "WPD/MTP first listing, navigation, and copy throughput with a controlled device",
+      "boundary": "windows_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Sidebar and devices",
+      "scenario": "USB volume first listing and copy throughput with a controlled device",
+      "boundary": "macos_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Update path",
+      "scenario": "sha256_verify_large_file",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.055624999999999994,
+          "items": null,
+          "bytes": 67108864,
+          "throughput_per_second": 1150561.797752809,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 186826752,
+          "peak_rss_bytes": 186843136,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.035334,
+          "items": null,
+          "bytes": 67108864,
+          "throughput_per_second": 1811286.5794985,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 186826752,
+          "peak_rss_bytes": 186843136,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.032375,
+          "items": null,
+          "bytes": 67108864,
+          "throughput_per_second": 1976833.9768339768,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 186826752,
+          "peak_rss_bytes": 186843136,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 1,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.027583,
+          "items": null,
+          "bytes": 67108864,
+          "throughput_per_second": 2320269.73135627,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 186826752,
+          "peak_rss_bytes": 186843136,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.027042,
+          "items": null,
+          "bytes": 67108864,
+          "throughput_per_second": 2366688.8543746765,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 186826752,
+          "peak_rss_bytes": 186843136,
+          "peak_rss_delta_bytes": 16384,
+          "cpu_ms": 0,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 0.027042,
+        "p50_ms": 0.032375,
+        "p95_ms": 0.05156679999999999,
+        "max_ms": 0.055624999999999994,
+        "mean_ms": 0.03559179999999999,
+        "throughput_p50": 1976833.9768339768,
+        "throughput_unit": "MiB/s",
+        "peak_rss_delta_bytes_max": 16384,
+        "cpu_ms_p50": 0
+      },
+      "details": null,
+      "notes": [
+        "Measures the updater's size/file-identity/ctime-checked SHA-256 verification receipt after one warm-up performs the full streaming hash.",
+        "Replacing or rewriting the artifact invalidates the receipt and forces a full hash."
+      ]
+    },
+    {
+      "area": "Update path",
+      "scenario": "GitHub Release API, download throughput, installer, and restart with --include-network",
+      "boundary": "external",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Startup and launch",
+      "scenario": "release EXE cold/warm start, CLI/default-handler launch, and first paint",
+      "boundary": "windows_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Startup and launch",
+      "scenario": "release app cold/warm start, Finder/default-handler launch, and first paint",
+      "boundary": "macos_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "VCS and context menus",
+      "scenario": "SVN was not available in the benchmark environment",
+      "boundary": "core",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    }
+  ]
+}

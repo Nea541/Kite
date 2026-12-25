@@ -17,6 +17,8 @@
 当前 XMind 编辑器能力矩阵 1000x 专项：[能力、优化与实测边界](xmind-editor-capability-matrix-1000x.md)。
 当前 Documents 运行时 1000x 专项：[能力、优化与实测边界](documents-runtime-1000x.md)。
 当前 Git 客户端运行时 1000x 专项：[能力、优化与实测边界](git-client-runtime-1000x.md)。
+当前 Arke 目录加载能力矩阵与 1000x 专项：[能力、实现、实测与边界](arke-directory-loading-matrix.md)。
+当前目录性能基准矩阵专项：[端到端、Core、排序、并发、1000x 边界与验收](directory-performance-benchmark-matrix.md)。
 当前运行时 100x 专项报告：[实现、结果、边界与后续专项](runtime-matrix-100x-report.md)。
 当前运行时 100x 矩阵：[能力、目标与约束](runtime-matrix-100x.md)。
 当前 100x 实施结果附录：[第一轮筛选结果](runtime-matrix-100x-results.md)。
@@ -97,14 +99,14 @@ cargo run --locked --release --features performance --bin kite-perf -- \
 - I/O 使用进程累计读写字节的差值。
 - `items/s` 和 `MiB/s` 是吞吐量。慢操作不能只用吞吐量解释。
 - 原始样本保留在 JSON 中。
-- 缓存不主动清理。报告明确此项限制。
+- `kite-perf` 的目录缓存场景会在测量前显式预热或清空；普通读取场景仍不清理 OS 缓存。报告明确此项限制。
 
 ## 5. 自动覆盖
 
 | 功能域 | 自动测量 | 当前缺口 |
 | --- | --- | --- |
 | 启动与路径启动 | 进程启动到首个稳定内容事件，含 RSS | 合成器确认的首帧、默认处理程序入口 |
-| 分栏导航 | 目录读取、五种排序 | 分栏渲染、筛选、分组、丢帧 |
+| 分栏导航 | 目录读取、五种排序、raw/view 热缓存、8 并发合并 | 分栏渲染、筛选、分组、丢帧 |
 | 页签与会话 | 20 页签保存和恢复 | 页签打开、切换、关闭和渲染 |
 | 目录监听 | Windows 监听创建延迟 | macOS 监听、刷新应用、丢帧 |
 | 分栏搜索 | 递归名称搜索 | 搜索框反馈和丢帧 |

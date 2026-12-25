@@ -1,0 +1,2 @@
+after size=1000 cold_core_p50=0.843667 cold_core_p95=0.882375 warm_raw_p50=0.002333 warm_raw_p95=0.003000 warm_view_p50=0.013667 warm_view_p95=0.016291 warm_concurrent8_p50=0.252291 cold_view_p50=1.677333 concurrent8_p50=1.609292
+after size=10000 cold_core_p50=12.957375 cold_core_p95=14.080833 warm_raw_p50=0.002250 warm_raw_p95=0.002709 warm_view_p50=0.013584 warm_view_p95=0.017500 warm_concurrent8_p50=0.284500 cold_view_p50=14.891667 concurrent8_p50=14.384500

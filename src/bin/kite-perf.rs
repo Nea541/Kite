@@ -1191,6 +1191,125 @@ fn measure_column_navigation(
         );
     }
 
+    for (size, path) in &fixtures.directories {
+        let path = path.clone();
+        let expected = *size;
+        let _ = kite_fs::load_directory_cached(&path, kite_fs::SortSpec::default())?;
+        measure_scenario(
+            results,
+            "Column navigation",
+            &format!("load_directory_cached_{size}_warm"),
+            "core",
+            config.samples,
+            1,
+            vec![
+                "Measures a warm shared snapshot lookup with its root identity validation."
+                    .to_string(),
+                "The fixture is populated before timing; use load_directory for cold enumeration."
+                    .to_string(),
+            ],
+            |_| {
+                let snapshot = kite_fs::load_directory_cached(&path, kite_fs::SortSpec::default())?;
+                if snapshot.entries.len() != expected {
+                    return Err(format!(
+                        "expected {expected} entries, received {}",
+                        snapshot.entries.len()
+                    ));
+                }
+                Ok(WorkAmount::items(expected as u64))
+            },
+        );
+
+        let view_path = path.clone();
+        let _ = kite_core::directory_view::load_directory_view(
+            &view_path,
+            kite_fs::SortSpec::default(),
+        )?;
+        measure_scenario(
+            results,
+            "Column navigation",
+            &format!("load_directory_view_{size}_warm"),
+            "core",
+            config.samples,
+            1,
+            vec![
+                "Measures the typed VCS-aware view cache used by GPUI and FFI directory loads."
+                    .to_string(),
+                "The result excludes native list rendering.".to_string(),
+            ],
+            |_| {
+                let snapshot = kite_core::directory_view::load_directory_view(
+                    &view_path,
+                    kite_fs::SortSpec::default(),
+                )?;
+                if snapshot.entries.len() != expected {
+                    return Err(format!(
+                        "expected {expected} entries, received {}",
+                        snapshot.entries.len()
+                    ));
+                }
+                Ok(WorkAmount::items(expected as u64))
+            },
+        );
+    }
+
+    if let Some((size, path)) = fixtures.directories.iter().next_back() {
+        let path = path.clone();
+        let expected = *size;
+        measure_scenario(
+            results,
+            "Column navigation",
+            &format!("load_directory_coalesced_8_{size}"),
+            "core",
+            config.samples.min(3).max(1),
+            1,
+            vec![
+                "Eight concurrent callers request the same cold directory after a cache clear."
+                    .to_string(),
+                "They must receive the same immutable snapshot from one enumeration.".to_string(),
+            ],
+            |_| {
+                use std::sync::Barrier;
+
+                kite_fs::clear_directory_cache();
+                let barrier = Arc::new(Barrier::new(8));
+                let handles = (0..8)
+                    .map(|_| {
+                        let path = path.clone();
+                        let barrier = Arc::clone(&barrier);
+                        std::thread::spawn(move || {
+                            barrier.wait();
+                            kite_fs::load_directory_cached(&path, kite_fs::SortSpec::default())
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let snapshots = handles
+                    .into_iter()
+                    .map(|handle| {
+                        handle
+                            .join()
+                            .map_err(|_| "directory loader thread panicked".to_string())?
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                if snapshots
+                    .iter()
+                    .any(|snapshot| !Arc::ptr_eq(&snapshots[0], snapshot))
+                {
+                    return Err("concurrent directory loads did not share one snapshot".to_string());
+                }
+                if snapshots[0].entries.len() != expected {
+                    return Err(format!(
+                        "expected {expected} entries, received {}",
+                        snapshots[0].entries.len()
+                    ));
+                }
+                Ok(WorkAmount::items(expected as u64 * 8))
+            },
+        );
+        kite_fs::clear_directory_cache();
+        let _ = kite_fs::load_directory_cached(&path, kite_fs::SortSpec::default())?;
+    }
+
     if let Some((size, path)) = fixtures.directories.iter().next_back() {
         let entries = kite_fs::load_directory(path, kite_fs::SortSpec::default())?.entries;
         for key in [
@@ -1200,7 +1319,7 @@ fn measure_column_navigation(
             kite_fs::SortKey::Size,
             kite_fs::SortKey::Vcs,
         ] {
-            let source = entries.clone();
+            let source = entries.as_ref().clone();
             let label = format!("{key:?}").to_ascii_lowercase();
             measure_scenario(
                 results,
@@ -2316,7 +2435,10 @@ fn measure_vcs(
         },
     );
 
-    let entries = kite_fs::load_directory(vcs_dir, kite_fs::SortSpec::default())?.entries;
+    let entries = kite_fs::load_directory(vcs_dir, kite_fs::SortSpec::default())?
+        .entries
+        .as_ref()
+        .clone();
     let snapshot = vcs::load_vcs_snapshot(vcs_dir);
     measure_scenario(
         results,

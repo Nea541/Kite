@@ -44,7 +44,7 @@ use crate::windows_capability_ui::{
     UiPreferences, VcsMenuTool, VcsOperationControl, VolumeKind, agent_launch_request, agent_path,
     agent_profile_default, apply_vcs_statuses, create_file, create_folder, default_root_path,
     device_is_network_path, device_snapshot, format_size_label, git_head_summary, git_path_summary,
-    list_directory, load_agent_profiles, load_vcs_status_snapshot, open_file, paths_equal,
+    load_agent_profiles, load_directory_view, load_vcs_status_snapshot, open_file, paths_equal,
     root_directory, search_directory_view, sort_entries, text_editor, validate_file_name,
     worse_status,
 };
@@ -559,9 +559,10 @@ struct ColumnSelection {
 #[derive(Clone)]
 struct ColumnPane {
     path: PathBuf,
-    directory_entries: Vec<FileEntry>,
-    search_entries: Option<Vec<FileEntry>>,
-    entries: Vec<FileEntry>,
+    directory_entries: Arc<Vec<FileEntry>>,
+    directory_sort: SortSpec,
+    search_entries: Option<Arc<Vec<FileEntry>>>,
+    entries: Arc<Vec<FileEntry>>,
     display_rows: Vec<ColumnDisplayRow>,
     max_name_width: OnceLock<f32>,
     selected_path: Option<PathBuf>,
@@ -582,23 +583,26 @@ struct ColumnPane {
     skipped: usize,
     git_available: bool,
     svn_available: bool,
+    vcs_revision: u64,
 }
 
 impl ColumnPane {
     fn new(
         path: PathBuf,
-        directory_entries: Vec<FileEntry>,
+        directory_entries: impl Into<Arc<Vec<FileEntry>>>,
         skipped: usize,
         loading: bool,
         git_available: bool,
         svn_available: bool,
         rule: ColumnViewRule,
     ) -> Self {
+        let directory_sort = rule.sort;
         let mut pane = Self {
             path,
-            directory_entries,
+            directory_entries: directory_entries.into(),
+            directory_sort,
             search_entries: None,
-            entries: Vec::new(),
+            entries: Arc::new(Vec::new()),
             display_rows: Vec::new(),
             max_name_width: OnceLock::new(),
             selected_path: None,
@@ -616,6 +620,7 @@ impl ColumnPane {
             skipped,
             git_available,
             svn_available,
+            vcs_revision: 0,
         };
         pane.refresh_view();
         pane
@@ -623,22 +628,33 @@ impl ColumnPane {
 
     fn source_entries(&self) -> &[FileEntry] {
         self.search_entries
-            .as_deref()
-            .unwrap_or(self.directory_entries.as_slice())
+            .as_ref()
+            .map_or(self.directory_entries.as_slice(), |entries| {
+                entries.as_slice()
+            })
     }
 
     fn refresh_view(&mut self) {
-        let mut entries = self
-            .source_entries()
-            .iter()
-            .filter(|entry| self.filter.matches(entry))
-            .cloned()
-            .collect::<Vec<_>>();
-        // Search results arrive ranked by relevance; keep that order.
-        if self.search_entries.is_none() {
-            sort_entries(&mut entries, self.sort);
+        if self.search_entries.is_none()
+            && self.filter == ColumnFilter::All
+            && self.sort == self.directory_sort
+        {
+            // The loader already sorted this exact view. Reusing the Arc keeps tab and column
+            // switches proportional to a reference count instead of copying every entry.
+            self.entries = Arc::clone(&self.directory_entries);
+        } else {
+            let mut entries = self
+                .source_entries()
+                .iter()
+                .filter(|entry| self.filter.matches(entry))
+                .cloned()
+                .collect::<Vec<_>>();
+            // Search results arrive ranked by relevance; keep that order.
+            if self.search_entries.is_none() {
+                sort_entries(&mut entries, self.sort);
+            }
+            self.entries = Arc::new(entries);
         }
-        self.entries = entries;
         self.max_name_width = OnceLock::new();
         self.rebuild_display_rows();
         self.selected_paths.retain(|selected| {
@@ -770,9 +786,11 @@ impl ColumnPane {
         }
 
         self.directory_entries = refreshed.directory_entries;
+        self.directory_sort = refreshed.directory_sort;
         self.skipped = refreshed.skipped;
         self.git_available = refreshed.git_available;
         self.svn_available = refreshed.svn_available;
+        self.vcs_revision = refreshed.vcs_revision;
         self.loading = false;
         self.refresh_view();
         true
@@ -783,6 +801,9 @@ impl ColumnPane {
         view_root: &Path,
         snapshot: &crate::windows_capability_ui::VcsStatusSnapshot,
     ) {
+        if snapshot.revision() != 0 && snapshot.revision() == self.vcs_revision {
+            return;
+        }
         if !snapshot.git_available()
             && !snapshot.svn_available()
             && !self.git_available
@@ -790,22 +811,40 @@ impl ColumnPane {
         {
             return;
         }
-        apply_vcs_statuses(&mut self.directory_entries, view_root, snapshot);
-        apply_vcs_statuses(&mut self.entries, view_root, snapshot);
+        apply_vcs_statuses(
+            Arc::make_mut(&mut self.directory_entries).as_mut_slice(),
+            view_root,
+            snapshot,
+        );
+        apply_vcs_statuses(
+            Arc::make_mut(&mut self.entries).as_mut_slice(),
+            view_root,
+            snapshot,
+        );
         if let Some(search_entries) = self.search_entries.as_mut() {
-            apply_vcs_statuses(search_entries, view_root, snapshot);
+            apply_vcs_statuses(
+                Arc::make_mut(search_entries).as_mut_slice(),
+                view_root,
+                snapshot,
+            );
         }
         self.git_available = snapshot.git_available();
         self.svn_available = snapshot.svn_available();
+        self.vcs_revision = snapshot.revision();
         if self.sort.key == SortKey::Vcs && self.search_entries.is_none() {
-            sort_entries(&mut self.entries, self.sort);
+            sort_entries(Arc::make_mut(&mut self.entries).as_mut_slice(), self.sort);
             self.rebuild_display_rows();
         }
     }
 
-    fn set_search_results(&mut self, query: String, entries: Vec<FileEntry>, truncated: bool) {
+    fn set_search_results(
+        &mut self,
+        query: String,
+        entries: impl Into<Arc<Vec<FileEntry>>>,
+        truncated: bool,
+    ) {
         self.remember_pre_search_selection();
-        self.search_entries = Some(entries);
+        self.search_entries = Some(entries.into());
         self.search_query = Some(query);
         self.search_truncated = truncated;
         self.search_preview = false;
@@ -816,7 +855,7 @@ impl ColumnPane {
     fn set_search_preview(&mut self, query: String, mut entries: Vec<FileEntry>) {
         self.remember_pre_search_selection();
         sort_entries(&mut entries, self.sort);
-        self.search_entries = Some(entries);
+        self.search_entries = Some(Arc::new(entries));
         self.search_query = Some(query);
         self.search_truncated = false;
         self.search_preview = true;
@@ -2031,8 +2070,8 @@ impl KiteApp {
 
     fn start_directory_watcher(&mut self, cx: &mut Context<Self>) {
         let (sender, mut receiver) = futures_channel::mpsc::unbounded();
-        let watcher = match DirectoryWatcher::new(move |_| {
-            let _ = sender.unbounded_send(());
+        let watcher = match DirectoryWatcher::new(move |paths| {
+            let _ = sender.unbounded_send(paths);
         }) {
             Ok(watcher) => watcher,
             Err(error) => {
@@ -2042,14 +2081,16 @@ impl KiteApp {
         };
         self.directory_watcher = Some(watcher);
         self._directory_watch_task = cx.spawn(async move |this, cx| {
-            while receiver.recv().await.is_ok() {
+            while let Ok(mut changed) = receiver.recv().await {
                 cx.background_executor()
                     .timer(COLUMN_AUTO_REFRESH_DEBOUNCE)
                     .await;
-                while receiver.try_recv().is_ok() {}
+                while let Ok(more) = receiver.try_recv() {
+                    changed.extend(more);
+                }
                 if this
                     .update(cx, |this, cx| {
-                        this.refresh_columns_after_directory_change(cx)
+                        this.refresh_columns_after_directory_change(changed, cx)
                     })
                     .is_err()
                 {
@@ -2074,7 +2115,11 @@ impl KiteApp {
         }
     }
 
-    fn refresh_columns_after_directory_change(&mut self, cx: &mut Context<Self>) {
+    fn refresh_columns_after_directory_change(
+        &mut self,
+        changed_paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         if self.view_mode != ViewMode::Columns
             || self.active_search.is_some()
             || self.column_panes.is_empty()
@@ -2088,12 +2133,29 @@ impl KiteApp {
 
         self.column_refresh_generation = self.column_refresh_generation.wrapping_add(1);
         let generation = self.column_refresh_generation;
-        let load_paths = self
+        let mut load_paths = self
             .column_panes
             .iter()
             .enumerate()
+            .filter(|(_, pane)| {
+                changed_paths.iter().any(|changed| {
+                    same_path(changed, &pane.path)
+                        || changed
+                            .parent()
+                            .is_some_and(|parent| same_path(parent, &pane.path))
+                })
+            })
             .map(|(index, pane)| (index, pane.path.clone(), pane.view_rule()))
             .collect::<Vec<_>>();
+        // An unrecognised event path is safer to refresh broadly than to leave a stale pane.
+        if load_paths.is_empty() {
+            load_paths = self
+                .column_panes
+                .iter()
+                .enumerate()
+                .map(|(index, pane)| (index, pane.path.clone(), pane.view_rule()))
+                .collect();
+        }
         self._column_refresh_task = cx.spawn(async move |this, cx| {
             let refreshed = cx
                 .background_spawn(async move {
@@ -2579,9 +2641,7 @@ impl KiteApp {
                             let pending_file =
                                 pending_file_selection.map(|path| (path, open_pending_file));
                             this.update_columns_for_loaded_path(
-                                loaded_path,
-                                snapshot.entries,
-                                skipped,
+                                Arc::clone(&snapshot),
                                 pending_file,
                                 window,
                                 cx,
@@ -2590,7 +2650,16 @@ impl KiteApp {
                             this.table.update(cx, |state, cx| {
                                 state.delegate_mut().set_loading(false);
                                 state.delegate_mut().set_working_directory(loaded_path);
-                                state.delegate_mut().replace_entries(snapshot.entries, None);
+                                state.delegate_mut().replace_entries_sorted(
+                                    Arc::clone(&snapshot.entries),
+                                    sort,
+                                    None,
+                                );
+                                state.delegate_mut().set_vcs_state(
+                                    snapshot.vcs_revision,
+                                    snapshot.git_available,
+                                    snapshot.svn_available,
+                                );
                                 state.clear_selection(cx);
                                 state.refresh(cx);
                                 cx.notify();
@@ -3427,13 +3496,17 @@ impl KiteApp {
 
     fn update_columns_for_loaded_path(
         &mut self,
-        root: PathBuf,
-        entries: Vec<FileEntry>,
-        skipped: usize,
+        snapshot: Arc<DirectorySnapshot>,
         pending_file: Option<(PathBuf, bool)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let root = snapshot.path.clone();
+        let entries = Arc::clone(&snapshot.entries);
+        let skipped = snapshot.skipped;
+        let vcs_revision = snapshot.vcs_revision;
+        let git_available_for_view = snapshot.git_available;
+        let svn_available_for_view = snapshot.svn_available;
         self.column_generation = self.column_generation.wrapping_add(1);
         self.column_refresh_generation = self.column_refresh_generation.wrapping_add(1);
         self._column_refresh_task = Task::ready(());
@@ -3441,8 +3514,8 @@ impl KiteApp {
         let chain = column_chain(&root);
         let common = common_column_prefix(&self.column_panes, &chain);
         let inherited = self.column_panes.get(common.saturating_sub(1));
-        let git_available = inherited.is_some_and(|pane| pane.git_available);
-        let svn_available = inherited.is_some_and(|pane| pane.svn_available);
+        let inherited_git_available = inherited.is_some_and(|pane| pane.git_available);
+        let inherited_svn_available = inherited.is_some_and(|pane| pane.svn_available);
         let final_index = chain.len() - 1;
 
         self.column_panes.truncate(common);
@@ -3452,8 +3525,8 @@ impl KiteApp {
                 Vec::new(),
                 0,
                 index != final_index,
-                git_available,
-                svn_available,
+                inherited_git_available,
+                inherited_svn_available,
                 ColumnViewRule::default(),
             ));
         }
@@ -3478,15 +3551,16 @@ impl KiteApp {
                 .background_spawn(async move {
                     let preferences = ui_preferences::load_ui_preferences();
                     let final_rule = preferences.column_view_rule(&final_path);
-                    let final_pane = ColumnPane::new(
+                    let mut final_pane = ColumnPane::new(
                         final_path,
                         entries,
                         skipped,
                         false,
-                        git_available,
-                        svn_available,
+                        git_available_for_view,
+                        svn_available_for_view,
                         final_rule,
                     );
+                    final_pane.vcs_revision = vcs_revision;
                     let loaded = load_paths
                         .into_iter()
                         .map(|(index, path)| {
@@ -11550,11 +11624,11 @@ fn same_quick_links(left: &[QuickLink], right: &[QuickLink]) -> bool {
         })
 }
 
-fn load_directory_snapshot(path: &Path, sort: SortSpec) -> Result<DirectorySnapshot, String> {
+fn load_directory_snapshot(path: &Path, sort: SortSpec) -> Result<Arc<DirectorySnapshot>, String> {
     if shell_fs::is_shell_namespace_path(path) {
-        shell_fs::load_directory(path, sort)
+        shell_fs::load_directory(path, sort).map(Arc::new)
     } else {
-        list_directory(path, sort)
+        load_directory_view(path, sort)
     }
 }
 
@@ -12280,24 +12354,18 @@ fn load_column_pane(path: PathBuf, rule: ColumnViewRule) -> ColumnPane {
 }
 
 fn try_load_column_pane(path: PathBuf, rule: ColumnViewRule) -> Result<ColumnPane, String> {
-    let (mut entries, skipped) = load_directory_snapshot(&path, rule.sort)
-        .map(|snapshot| (snapshot.entries, snapshot.skipped))?;
-    if shell_fs::is_shell_namespace_path(&path) {
-        return Ok(ColumnPane::new(
-            path, entries, skipped, false, false, false, rule,
-        ));
-    }
-    let snapshot = load_vcs_status_snapshot(&path);
-    apply_vcs_statuses(&mut entries, &path, &snapshot);
-    Ok(ColumnPane::new(
+    let snapshot = load_directory_snapshot(&path, rule.sort)?;
+    let mut pane = ColumnPane::new(
         path,
-        entries,
-        skipped,
+        Arc::clone(&snapshot.entries),
+        snapshot.skipped,
         false,
-        snapshot.git_available(),
-        snapshot.svn_available(),
+        snapshot.git_available,
+        snapshot.svn_available,
         rule,
-    ))
+    );
+    pane.vcs_revision = snapshot.vcs_revision;
+    Ok(pane)
 }
 
 fn column_pane_action(path: &Path, command: ColumnPaneCommand) -> Box<dyn Action> {

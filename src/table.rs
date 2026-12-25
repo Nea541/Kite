@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, h_flex, v_flex};
@@ -12,7 +14,7 @@ use crate::windows_capability_ui::{VcsStatusSnapshot, apply_vcs_statuses};
 use gpui_kit::assets::IconName;
 
 pub struct FileTableDelegate {
-    entries: Vec<FileEntry>,
+    entries: Arc<Vec<FileEntry>>,
     sort: SortSpec,
     working_directory: std::path::PathBuf,
     loading: bool,
@@ -21,16 +23,17 @@ pub struct FileTableDelegate {
     svn_available: bool,
     agent_available: bool,
     active_query: Option<String>,
+    vcs_revision: u64,
 }
 
 impl FileTableDelegate {
     pub fn new(
-        entries: Vec<FileEntry>,
+        entries: impl Into<Arc<Vec<FileEntry>>>,
         sort: SortSpec,
         working_directory: std::path::PathBuf,
     ) -> Self {
         Self {
-            entries,
+            entries: entries.into(),
             sort,
             working_directory,
             loading: false,
@@ -39,24 +42,52 @@ impl FileTableDelegate {
             svn_available: false,
             agent_available: false,
             active_query: None,
+            vcs_revision: 0,
         }
     }
 
     pub fn entries(&self) -> &[FileEntry] {
-        &self.entries
+        self.entries.as_slice()
     }
 
     pub fn entry(&self, index: usize) -> Option<&FileEntry> {
         self.entries.get(index)
     }
 
-    pub fn replace_entries(&mut self, entries: Vec<FileEntry>, query: Option<String>) {
-        self.entries = entries;
+    pub fn replace_entries(
+        &mut self,
+        entries: impl Into<Arc<Vec<FileEntry>>>,
+        query: Option<String>,
+    ) {
+        self.replace_entries_inner(entries, query);
+        sort_entries_if_needed(Arc::make_mut(&mut self.entries).as_mut_slice(), self.sort);
+    }
+
+    /// Replaces entries that were already sorted by `loaded_sort`. Avoids an O(n) sort-key scan
+    /// when the table sort did not change while the background load was in flight.
+    pub fn replace_entries_sorted(
+        &mut self,
+        entries: impl Into<Arc<Vec<FileEntry>>>,
+        loaded_sort: SortSpec,
+        query: Option<String>,
+    ) {
+        self.replace_entries_inner(entries, query);
+        if self.sort != loaded_sort {
+            sort_entries_if_needed(Arc::make_mut(&mut self.entries).as_mut_slice(), self.sort);
+        }
+    }
+
+    fn replace_entries_inner(
+        &mut self,
+        entries: impl Into<Arc<Vec<FileEntry>>>,
+        query: Option<String>,
+    ) {
+        self.entries = entries.into();
         self.active_query = query;
         self.loading = false;
         self.git_available = false;
         self.svn_available = false;
-        sort_entries_if_needed(&mut self.entries, self.sort);
+        self.vcs_revision = 0;
     }
 
     pub fn set_loading(&mut self, loading: bool) {
@@ -83,15 +114,26 @@ impl FileTableDelegate {
         self.svn_available
     }
 
+    pub fn set_vcs_state(&mut self, revision: u64, git_available: bool, svn_available: bool) {
+        self.vcs_revision = revision;
+        self.git_available = git_available;
+        self.svn_available = svn_available;
+    }
+
     pub fn apply_vcs_statuses(
         &mut self,
         view_root: &std::path::Path,
         snapshot: &VcsStatusSnapshot,
     ) {
+        if snapshot.revision() != 0 && snapshot.revision() == self.vcs_revision {
+            return;
+        }
         self.git_available = snapshot.git_available();
         self.svn_available = snapshot.svn_available();
-        apply_vcs_statuses(&mut self.entries, view_root, snapshot);
-        sort_entries_if_needed(&mut self.entries, self.sort);
+        self.vcs_revision = snapshot.revision();
+        let entries = Arc::make_mut(&mut self.entries);
+        apply_vcs_statuses(entries.as_mut_slice(), view_root, snapshot);
+        sort_entries_if_needed(entries.as_mut_slice(), self.sort);
     }
 
     pub fn directory_context_menu_target(&self) -> ContextMenuTarget {
@@ -121,7 +163,7 @@ impl FileTableDelegate {
     }
 
     pub fn clear_entries(&mut self) {
-        self.entries.clear();
+        Arc::make_mut(&mut self.entries).clear();
         self.active_query = None;
     }
 
@@ -131,7 +173,7 @@ impl FileTableDelegate {
 
     fn set_sort(&mut self, key: SortKey, ascending: bool) {
         self.sort = SortSpec { key, ascending };
-        sort_entries_if_needed(&mut self.entries, self.sort);
+        sort_entries_if_needed(Arc::make_mut(&mut self.entries).as_mut_slice(), self.sort);
     }
 }
 

@@ -39,7 +39,7 @@ use crate::file_operation::{
     FileOperationOutcome, FileOperationPhase, FileOperationProgress,
 };
 use crate::fs::{
-    EntryKind, FileEntry, SortKey, SortSpec, VcsStatus, load_directory, transfer_entry,
+    EntryKind, FileEntry, SortKey, SortSpec, VcsStatus, load_directory_cached, transfer_entry,
 };
 use crate::git::GitEventSink as _;
 use crate::git::log::{
@@ -2337,18 +2337,16 @@ impl KiteCore {
     }
 
     pub fn list_directory(&self, path: String) -> Result<DirectoryListingDto, KiteError> {
-        let snapshot = load_directory(&PathBuf::from(&path), SortSpec::default())
-            .map_err(KiteError::operation)?;
-        let vcs = load_vcs_snapshot(&snapshot.path);
-        let mut entries = snapshot.entries;
-        apply_statuses(&mut entries, &snapshot.path, &vcs);
+        let snapshot =
+            crate::directory_view::load_directory_view(&PathBuf::from(&path), SortSpec::default())
+                .map_err(KiteError::operation)?;
         Ok(DirectoryListingDto {
             path: snapshot.path.to_string_lossy().into_owned(),
-            entries: entries.iter().map(entry_dto).collect(),
+            entries: snapshot.entries.iter().map(entry_dto).collect(),
             skipped: snapshot.skipped as u64,
-            total_entries: entries.len() as u64,
-            git_available: vcs.git_available(),
-            svn_available: vcs.svn_available(),
+            total_entries: snapshot.entries.len() as u64,
+            git_available: snapshot.git_available,
+            svn_available: snapshot.svn_available,
         })
     }
 
@@ -2375,37 +2373,30 @@ impl KiteCore {
             },
             ascending,
         };
-        let mut snapshot =
-            load_directory(&PathBuf::from(&path), sort).map_err(KiteError::operation)?;
+        let snapshot = if include_vcs {
+            crate::directory_view::load_directory_view(&PathBuf::from(&path), sort)
+        } else {
+            load_directory_cached(&PathBuf::from(&path), sort)
+        }
+        .map_err(KiteError::operation)?;
         let total_entries = snapshot.entries.len() as u64;
-        let offset = usize::try_from(offset.unwrap_or(0)).unwrap_or(usize::MAX);
-        if offset >= snapshot.entries.len() {
-            snapshot.entries.clear();
-        } else {
-            if offset > 0 {
-                snapshot.entries.drain(..offset);
-            }
-            if let Some(limit) = limit {
-                let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-                snapshot.entries.truncate(limit);
-            }
-        }
-        let vcs = if include_vcs {
-            load_vcs_snapshot(&snapshot.path)
-        } else {
-            crate::vcs::VcsSnapshot::default()
-        };
-        let mut entries = snapshot.entries;
-        if include_vcs {
-            apply_statuses(&mut entries, &snapshot.path, &vcs);
-        }
+        let offset = usize::try_from(offset.unwrap_or(0))
+            .unwrap_or(usize::MAX)
+            .min(snapshot.entries.len());
+        let limit = limit
+            .and_then(|limit| usize::try_from(limit).ok())
+            .unwrap_or(usize::MAX);
+        let end = offset.saturating_add(limit).min(snapshot.entries.len());
         Ok(DirectoryListingDto {
             path: snapshot.path.to_string_lossy().into_owned(),
-            entries: entries.iter().map(entry_dto).collect(),
+            entries: snapshot.entries[offset..end]
+                .iter()
+                .map(entry_dto)
+                .collect(),
             skipped: snapshot.skipped as u64,
             total_entries,
-            git_available: vcs.git_available(),
-            svn_available: vcs.svn_available(),
+            git_available: snapshot.git_available,
+            svn_available: snapshot.svn_available,
         })
     }
 
@@ -2442,7 +2433,7 @@ impl KiteCore {
             return Ok(None);
         };
         let vcs = load_vcs_snapshot(&snapshot.root);
-        let mut entries = snapshot.entries;
+        let mut entries = snapshot.entries.clone();
         apply_statuses(&mut entries, &snapshot.root, &vcs);
         Ok(Some(DirectorySearchDto {
             path: snapshot.root.to_string_lossy().into_owned(),

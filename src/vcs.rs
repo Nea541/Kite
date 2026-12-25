@@ -40,6 +40,13 @@ pub struct VcsSnapshot {
     svn_available: bool,
     git_index: Option<Arc<VcsStatusIndex>>,
     svn_index: Option<Arc<VcsStatusIndex>>,
+    revision: u64,
+}
+
+static VCS_SNAPSHOT_REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn next_vcs_snapshot_revision() -> u64 {
+    VCS_SNAPSHOT_REVISION.fetch_add(1, Ordering::Relaxed)
 }
 
 impl VcsSnapshot {
@@ -59,6 +66,7 @@ impl VcsSnapshot {
             svn_available,
             git_index: Some(git_index),
             svn_index: Some(svn_index),
+            revision: next_vcs_snapshot_revision(),
         }
     }
 
@@ -68,6 +76,22 @@ impl VcsSnapshot {
 
     pub fn svn_available(&self) -> bool {
         self.svn_available
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn git_status_entries(&self) -> impl Iterator<Item = (PathBuf, VcsStatus)> + '_ {
+        self.git
+            .iter()
+            .map(|status| (status.path.clone(), status.status))
+    }
+
+    pub fn svn_status_entries(&self) -> impl Iterator<Item = (PathBuf, VcsStatus)> + '_ {
+        self.svn
+            .iter()
+            .map(|status| (status.path.clone(), status.status))
     }
 
     #[cfg(feature = "performance")]
@@ -435,25 +459,93 @@ impl VcsCacheEntry {
 
 const VCS_CACHE_ENTRIES: usize = 64;
 const VCS_CACHE_TTL: Duration = Duration::from_secs(15);
+const NO_VCS_CACHE_ENTRIES: usize = 128;
+
+struct NoVcsCacheEntry {
+    snapshot: VcsSnapshot,
+    stored_at: Instant,
+}
 
 fn vcs_cache() -> &'static Mutex<HashMap<PathBuf, Arc<VcsCacheEntry>>> {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<VcsCacheEntry>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn no_vcs_cache() -> &'static Mutex<HashMap<PathBuf, NoVcsCacheEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, NoVcsCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn no_vcs_refresh_lock(view_root: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut locks = locks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if locks.len() >= NO_VCS_CACHE_ENTRIES {
+        locks.clear();
+    }
+    locks
+        .entry(view_root.to_path_buf())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
 fn cached_vcs_snapshot(view_root: &Path) -> VcsSnapshot {
-    let existing = vcs_cache()
+    // Reuse one repository cache entry for every folder inside the same work tree. The cache
+    // identity is the repository, not the currently viewed subdirectory.
+    let existing_repo = vcs_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .values()
+        .find(|entry| entry.contains(view_root))
+        .cloned();
+    if let Some(entry) = existing_repo {
+        return entry.load(view_root);
+    }
+
+    if let Some(entry) = no_vcs_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(view_root)
-        .cloned();
-    if let Some(entry) = existing {
-        return entry.load(view_root);
+        && entry.stored_at.elapsed() < VCS_CACHE_TTL
+    {
+        return entry.snapshot.clone();
+    }
+
+    // Coalesce concurrent misses for a folder outside a repository. Without this, several UI
+    // panes opening the same non-Git folder could each spawn `git rev-parse` and `svn info` and
+    // publish different snapshot revisions.
+    let refresh_lock = no_vcs_refresh_lock(view_root);
+    let _refresh = refresh_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(entry) = no_vcs_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(view_root)
+        && entry.stored_at.elapsed() < VCS_CACHE_TTL
+    {
+        return entry.snapshot.clone();
     }
 
     let Some(repository) = discover_git_repository(view_root) else {
         let (svn_available, svn) = svn_statuses(view_root);
-        return VcsSnapshot::new(view_root, Vec::new(), svn, false, svn_available);
+        let snapshot = VcsSnapshot::new(view_root, Vec::new(), svn, false, svn_available);
+        let mut cache = no_vcs_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() >= NO_VCS_CACHE_ENTRIES {
+            cache.clear();
+        }
+        cache.insert(
+            view_root.to_path_buf(),
+            NoVcsCacheEntry {
+                snapshot: snapshot.clone(),
+                stored_at: Instant::now(),
+            },
+        );
+        return snapshot;
     };
     let entry = match VcsCacheEntry::new(repository.clone()) {
         Ok(entry) => Arc::new(entry),
@@ -463,20 +555,25 @@ fn cached_vcs_snapshot(view_root: &Path) -> VcsSnapshot {
             return VcsSnapshot::new(view_root, git, svn, true, svn_available);
         }
     };
+    let cache_key = repository.work_tree.clone();
     let entry = {
         let mut cache = vcs_cache()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(existing) = cache.get(view_root).cloned() {
+        if let Some(existing) = cache.get(&cache_key).cloned() {
             existing
         } else {
             if cache.len() >= VCS_CACHE_ENTRIES {
                 cache.clear();
             }
-            cache.insert(view_root.to_path_buf(), entry.clone());
+            cache.insert(cache_key, entry.clone());
             entry
         }
     };
+    no_vcs_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(view_root);
     entry.load(view_root)
 }
 
@@ -520,7 +617,7 @@ fn discover_git_repository(view_root: &Path) -> Option<DiscoveredGitRepository> 
     })
 }
 
-fn invalidate_vcs_cache_for_path(path: &Path) {
+pub(crate) fn invalidate_vcs_cache_for_path(path: &Path) {
     let path = absolute_cache_path(path);
     let entries = vcs_cache()
         .lock()
@@ -533,6 +630,12 @@ fn invalidate_vcs_cache_for_path(path: &Path) {
             entry.invalidate();
         }
     }
+    no_vcs_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|root, _| {
+            !(root == &path || path.parent() == Some(root.as_path()) || path.starts_with(root))
+        });
 }
 
 fn absolute_cache_path(path: &Path) -> PathBuf {
